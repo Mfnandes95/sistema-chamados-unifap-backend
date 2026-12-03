@@ -30,11 +30,25 @@ router = APIRouter(prefix="/api/v1/chamados", tags=["chamados"],
 ProtocoloPath = Annotated[str, Path(pattern=PROTOCOLO_REGEX)]
 
 
+def _resposta_chamado(chamado_obj: object, ator: UsuarioAtual, c: ContainerDep) -> ChamadoResponse:
+    from src.modules.chamados.domain.entities import Chamado
+
+    assert isinstance(chamado_obj, Chamado)
+    sol_u = c.autenticador.obter_por_id(chamado_obj.solicitante_id)
+    ex_u = c.autenticador.obter_por_id(chamado_obj.executor_id) if chamado_obj.executor_id else None
+    return ChamadoResponse.de_entidade(
+        chamado_obj,
+        ator.perfil,
+        solicitante_nome=sol_u.nome if sol_u else None,
+        executor_nome=ex_u.nome if ex_u else None,
+    )
+
+
 @router.post("", response_model=ChamadoResponse, status_code=status.HTTP_201_CREATED)
 def abrir(dados: AbrirChamadoRequest, ator: SolicitanteAtivo,
           c: ContainerDep) -> ChamadoResponse:
     chamado = c.gestor_chamados.abrir_chamado(dados, ator)
-    return ChamadoResponse.de_entidade(chamado, ator.perfil)
+    return _resposta_chamado(chamado, ator, c)
 
 
 @router.get("", response_model=list[ChamadoResumoResponse])
@@ -49,8 +63,7 @@ def listar(ator: UsuarioAtual, c: ContainerDep,
 
 @router.get("/{protocolo}", response_model=ChamadoResponse)
 def detalhar(protocolo: ProtocoloPath, ator: UsuarioAtual, c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(c.gestor_chamados.obter_chamado(protocolo, ator),
-                                       ator.perfil)
+    return _resposta_chamado(c.gestor_chamados.obter_chamado(protocolo, ator), ator, c)
 
 
 @router.post("/{protocolo}/comentarios", response_model=ComentarioResponse,
@@ -63,36 +76,33 @@ def comentar(protocolo: ProtocoloPath, dados: ComentarioRequest, ator: UsuarioAt
 
 @router.post("/{protocolo}/iniciar", response_model=ChamadoResponse)
 def iniciar(protocolo: ProtocoloPath, ator: Executor, c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(c.gestor_chamados.iniciar_atendimento(protocolo, ator),
-                                       ator.perfil)
+    return _resposta_chamado(c.gestor_chamados.iniciar_atendimento(protocolo, ator), ator, c)
 
 
 @router.post("/{protocolo}/resolver", response_model=ChamadoResponse)
 def resolver(protocolo: ProtocoloPath, dados: ResolverRequest, ator: Executor,
              c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(
-        c.gestor_chamados.resolver(protocolo, dados.solucao, ator), ator.perfil)
+    return _resposta_chamado(c.gestor_chamados.resolver(protocolo, dados.solucao, ator), ator, c)
 
 
 @router.post("/{protocolo}/avaliacao", response_model=ChamadoResponse)
 def avaliar(protocolo: ProtocoloPath, dados: AvaliacaoRequest, ator: SolicitanteAtivo,
             c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(
-        c.gestor_chamados.avaliar(protocolo, dados.nota, dados.comentario, ator), ator.perfil)
+    return _resposta_chamado(
+        c.gestor_chamados.avaliar(protocolo, dados.nota, dados.comentario, ator), ator, c
+    )
 
 
 @router.post("/{protocolo}/reabrir", response_model=ChamadoResponse)
 def reabrir(protocolo: ProtocoloPath, dados: MotivoRequest, ator: SolicitanteAtivo,
             c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(
-        c.gestor_chamados.reabrir(protocolo, dados.motivo, ator), ator.perfil)
+    return _resposta_chamado(c.gestor_chamados.reabrir(protocolo, dados.motivo, ator), ator, c)
 
 
 @router.post("/{protocolo}/cancelar", response_model=ChamadoResponse)
 def cancelar(protocolo: ProtocoloPath, dados: MotivoRequest, ator: UsuarioAtivo,
              c: ContainerDep) -> ChamadoResponse:
-    return ChamadoResponse.de_entidade(
-        c.gestor_chamados.cancelar(protocolo, dados.motivo, ator), ator.perfil)
+    return _resposta_chamado(c.gestor_chamados.cancelar(protocolo, dados.motivo, ator), ator, c)
 
 
 @router.get("/{protocolo}/historico", response_model=list[RegistroAuditoriaResponse])

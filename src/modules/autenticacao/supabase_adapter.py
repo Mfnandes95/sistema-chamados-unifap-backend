@@ -15,7 +15,12 @@ from src.core.exceptions import (
 )
 from src.core.security import HASH_ISCA, gerar_hash_senha, validar_forca_senha, verificar_senha
 from src.core.supabase_client import SupabaseClient
-from src.modules.autenticacao.schemas import CriarUsuarioRequest, Perfil, UsuarioAutenticado
+from src.modules.autenticacao.schemas import (
+    AtualizarUsuarioRequest,
+    CriarUsuarioRequest,
+    Perfil,
+    UsuarioAutenticado,
+)
 from src.modules.autenticacao.service import SENHA_PADRAO_SEED
 
 _PERFIL_PARA_PAPEIS_DB: dict[Perfil, list[str]] = {
@@ -48,9 +53,16 @@ def _para_usuario(
     *,
     deve_redefinir_senha: bool = False,
     sessao_versao: int = 1,
+    setores_por_id: dict[str, str] | None = None,
 ) -> UsuarioAutenticado:
     papeis = row.get("perfis") or ["solicitante"]
     ativo = bool(row.get("vinculo_ativo", False)) and bool(row.get("acesso_local_ativo", True))
+    setor_bruto = str(row["setor_id"]) if row.get("setor_id") else None
+    setor = (
+        setores_por_id.get(setor_bruto, setor_bruto)
+        if setor_bruto and setores_por_id
+        else setor_bruto
+    )
     return UsuarioAutenticado(
         id=str(row["id"]),
         matricula=str(row["matricula_siape"]),
@@ -58,7 +70,7 @@ def _para_usuario(
         email=str(row["email"]),
         perfil=_escolher_perfil([str(p) for p in papeis]),
         vinculo_ativo=ativo,
-        setor=str(row["setor_id"]) if row.get("setor_id") else None,
+        setor=setor,
         deve_redefinir_senha=deve_redefinir_senha,
         sessao_versao=sessao_versao,
     )
@@ -81,6 +93,16 @@ class SupabaseAuthAdapter:
         self._hash_padrao = gerar_hash_senha(senha_padrao)
         self._lock = threading.RLock()
         self._tokens_recuperacao: dict[str, _TokenRecuperacao] = {}
+
+    def _mapas_setores(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Retorna (id -> nome, nome_lower -> id) a partir de `public.setores`."""
+        try:
+            linhas = self._client.select("setores", {"select": "id,nome"})
+        except Exception:
+            return {}, {}
+        id_para_nome = {str(s["id"]): str(s["nome"]) for s in linhas if s.get("id") and s.get("nome")}
+        nome_para_id = {nome.strip().casefold(): sid for sid, nome in id_para_nome.items()}
+        return id_para_nome, nome_para_id
 
     def _validar_credenciais(
         self, row: dict[str, Any], senha: str, *, ja_alterou_senha: bool = False
@@ -110,7 +132,13 @@ class SupabaseAuthAdapter:
             raise NaoAutenticado("Matrícula ou senha inválidas.")
         deve_trocar = bool(meta.get("deve_redefinir_senha", False))
         versao = int(meta.get("sessao_versao", 1))
-        return _para_usuario(encontrado, deve_redefinir_senha=deve_trocar, sessao_versao=versao)
+        setores_id, _ = self._mapas_setores()
+        return _para_usuario(
+            encontrado,
+            deve_redefinir_senha=deve_trocar,
+            sessao_versao=versao,
+            setores_por_id=setores_id,
+        )
 
     def obter_por_id(self, usuario_id: str) -> UsuarioAutenticado | None:
         linhas = self._client.select(
@@ -119,19 +147,26 @@ class SupabaseAuthAdapter:
         if not linhas:
             return None
         meta = self._client.obter_app_metadata_auth(usuario_id)
+        setores_id, _ = self._mapas_setores()
         return _para_usuario(
             linhas[0],
             deve_redefinir_senha=bool(meta.get("deve_redefinir_senha", False)),
             sessao_versao=int(meta.get("sessao_versao", 1)),
+            setores_por_id=setores_id,
         )
 
     def listar_por_perfil(self, perfil: Perfil) -> Sequence[UsuarioAutenticado]:
         linhas = self._client.select("perfis", {"select": "*"})
-        return tuple(u for row in linhas if (u := _para_usuario(row)).perfil is perfil)
+        setores_id, _ = self._mapas_setores()
+        return tuple(
+            u for row in linhas
+            if (u := _para_usuario(row, setores_por_id=setores_id)).perfil is perfil
+        )
 
     def listar_usuarios(self) -> Sequence[UsuarioAutenticado]:
         linhas = self._client.select("perfis", {"select": "*", "order": "nome.asc"})
-        return tuple(_para_usuario(row) for row in linhas)
+        setores_id, _ = self._mapas_setores()
+        return tuple(_para_usuario(row, setores_por_id=setores_id) for row in linhas)
 
     def criar_usuario(self, dados: CriarUsuarioRequest) -> UsuarioAutenticado:
         existentes = self._client.select(
@@ -140,6 +175,15 @@ class SupabaseAuthAdapter:
         )
         if existentes:
             raise ConflitoConcorrencia("Matrícula já cadastrada.")
+
+        setores_id, setores_nome = self._mapas_setores()
+        setor_uuid: str | None = None
+        if dados.setor:
+            chave = dados.setor.strip()
+            if chave in setores_id:
+                setor_uuid = chave
+            else:
+                setor_uuid = setores_nome.get(chave.casefold())
 
         usuario_id = self._client.criar_usuario_auth(
             dados.email.lower(), dados.senha, deve_redefinir_senha=dados.deve_redefinir_senha
@@ -154,12 +198,61 @@ class SupabaseAuthAdapter:
                 "vinculo_ativo": dados.vinculo_ativo,
                 "acesso_local_ativo": True,
                 "perfis": _PERFIL_PARA_PAPEIS_DB[dados.perfil],
-                "setor_id": dados.setor,
+                "setor_id": setor_uuid,
             })
         except BaseException:
             self._client.deletar_usuario_auth(usuario_id)
             raise
-        return _para_usuario(inserido, deve_redefinir_senha=dados.deve_redefinir_senha)
+        return _para_usuario(
+            inserido,
+            deve_redefinir_senha=dados.deve_redefinir_senha,
+            setores_por_id=setores_id,
+        )
+
+    def _resolver_setor_uuid(
+        self, setor: str | None, setores_id: dict[str, str], setores_nome: dict[str, str]
+    ) -> str | None:
+        if not setor or not setor.strip():
+            return None
+        chave = setor.strip()
+        if chave in setores_id:
+            return chave
+        uuid_encontrado = setores_nome.get(chave.casefold())
+        if uuid_encontrado is None:
+            raise ValidacaoDominio(f"Setor '{setor}' não encontrado no catálogo.")
+        return uuid_encontrado
+
+    def atualizar_usuario(
+        self, usuario_id: str, dados: AtualizarUsuarioRequest
+    ) -> UsuarioAutenticado:
+        atuais = self._client.select(
+            "perfis", {"select": "*", "id": f"eq.{usuario_id}", "limit": "1"}
+        )
+        if not atuais:
+            raise RecursoNaoEncontrado("Usuário não encontrado.")
+        setores_id, setores_nome = self._mapas_setores()
+        patch: dict[str, Any] = {}
+        if dados.perfil is not None:
+            patch["perfis"] = _PERFIL_PARA_PAPEIS_DB[dados.perfil]
+        if "setor" in dados.model_fields_set:
+            patch["setor_id"] = self._resolver_setor_uuid(dados.setor, setores_id, setores_nome)
+        if dados.vinculo_ativo is not None:
+            patch["vinculo_ativo"] = dados.vinculo_ativo
+            patch["acesso_local_ativo"] = dados.vinculo_ativo
+        linha_atual = atuais[0]
+        if patch:
+            atualizados = self._client.update("perfis", {"id": f"eq.{usuario_id}"}, patch)
+            if atualizados:
+                linha_atual = atualizados[0]
+        if dados.perfil is not None or dados.vinculo_ativo is False:
+            self.invalidar_sessoes(usuario_id)
+        meta = self._client.obter_app_metadata_auth(usuario_id)
+        return _para_usuario(
+            linha_atual,
+            deve_redefinir_senha=bool(meta.get("deve_redefinir_senha", False)),
+            sessao_versao=int(meta.get("sessao_versao", 1)),
+            setores_por_id=setores_id,
+        )
 
     def redefinir_senha(
         self, usuario_id: str, nova_senha: str, *, deve_redefinir_senha: bool = False

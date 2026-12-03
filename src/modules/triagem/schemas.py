@@ -24,3 +24,12 @@ class AtribuicaoDTO(_Entrada):
 
 class ReencaminhamentoDTO(_Entrada):
     motivo: str = Field(min_length=10, max_length=1000)
+
+
+class ExecutorResumoDTO(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    nome: str
+    setor: str | None = None
+    vinculo_ativo: bool = True
