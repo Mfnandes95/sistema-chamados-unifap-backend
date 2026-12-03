@@ -3,8 +3,6 @@
 (function () {
   'use strict';
 
-  const HOJE = new Date('2026-11-18T10:30:00');
-
   /* ---------- Vocabulário fixo ---------- */
   const ESTADOS = {
     triagem:       { label: 'Aguardando triagem', icon: 'hourglass_top',  tone: 'neutral', step: 0 },
@@ -121,7 +119,8 @@
   /* ---------- Consultas ---------- */
   const byId = (list, id) => list.find(x => x.id === id);
   const DB = {
-    HOJE, ESTADOS, TRILHA, PRIORIDADES, PERFIS, SETORES, TIPOS_AMBIENTE,
+    get HOJE() { return new Date(); },
+    ESTADOS, TRILHA, PRIORIDADES, PERFIS, SETORES, TIPOS_AMBIENTE,
     get s() { return state; },
     save, reset,
     historicoRelatorio,
@@ -134,7 +133,8 @@
     campus: id => byId(state.campi, id),
     localPartes(ambId) {
       const a = this.amb(ambId); if (!a) return null;
-      const an = this.andar(a.andar), b = this.bloco(an.bloco), c = this.campus(b.campus);
+      const an = this.andar(a.andar), b = an && this.bloco(an.bloco), c = b && this.campus(b.campus);
+      if (!an || !b || !c) return null;
       return { campus: c, bloco: b, andar: an, ambiente: a };
     },
     localCurto(ambId) {

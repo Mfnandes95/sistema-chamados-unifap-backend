@@ -698,3 +698,58 @@ async def test_postgrest_filter_injection_e_cors_malicioso(
     assert "access-control-allow-origin" not in r_cors.headers
 
 
+async def test_triagem_executores_e_edicao_usuario_admin(
+    client: AsyncClient, tokens: H
+) -> None:
+    """Gestor lista executores ativos; Admin atualiza setor/perfil/acesso com revogação."""
+    assert (await client.get("/api/v1/triagem/executores",
+                             headers=tokens["solicitante"])).status_code == 403
+    r_ex = await client.get("/api/v1/triagem/executores", headers=tokens["gestor"])
+    assert r_ex.status_code == 200 and len(r_ex.json()) >= 2
+
+    # Admin cria novo executor com setor e depois altera/desativa via PATCH
+    r_cria = await client.post(
+        "/api/v1/usuarios",
+        json={
+            "matricula": "20248888",
+            "nome": "Tecnico Teste Sync",
+            "email": "tecnico.sync@unifap.br",
+            "senha": "SenhaInicial@1",
+            "perfil": "EXECUTOR",
+            "setor": "Elétrica",
+            "vinculo": "tecnico_administrativo",
+        },
+        headers=tokens["admin"],
+    )
+    assert r_cria.status_code == 201
+    uid = r_cria.json()["id"]
+
+    # Login do executor gera token válido
+    r_log = await client.post("/api/v1/auth/login",
+                              json={"matricula": "20248888", "senha": "SenhaInicial@1"})
+    assert r_log.status_code == 200
+    h_exe = {"Authorization": f"Bearer {r_log.json()['access_token']}"}
+
+    # Não-admin não pode alterar usuário
+    assert (await client.patch(f"/api/v1/usuarios/{uid}",
+                               json={"setor": "Refrigeração"},
+                               headers=tokens["gestor"])).status_code == 403
+
+    # Admin não pode desativar a si mesmo
+    me_admin = (await client.get("/api/v1/auth/me", headers=tokens["admin"])).json()["id"]
+    assert (await client.patch(f"/api/v1/usuarios/{me_admin}",
+                               json={"vinculo_ativo": False},
+                               headers=tokens["admin"])).status_code == 422
+
+    # Admin atualiza setor e desativa usuário -> token anterior do executor é revogado (401)
+    r_upd = await client.patch(
+        f"/api/v1/usuarios/{uid}",
+        json={"setor": "Refrigeração", "vinculo_ativo": False},
+        headers=tokens["admin"],
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["setor"] == "Refrigeração" and r_upd.json()["vinculo_ativo"] is False
+    assert (await client.get("/api/v1/auth/me", headers=h_exe)).status_code == 401
+
+
+

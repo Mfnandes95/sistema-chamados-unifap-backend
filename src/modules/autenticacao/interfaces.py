@@ -2,7 +2,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
-from src.modules.autenticacao.schemas import CriarUsuarioRequest, Perfil, UsuarioAutenticado
+from src.modules.autenticacao.schemas import (
+    AtualizarUsuarioRequest,
+    CriarUsuarioRequest,
+    Perfil,
+    UsuarioAutenticado,
+)
 
 
 class IAutenticadorInstitucional(Protocol):
@@ -17,6 +22,10 @@ class IAutenticadorInstitucional(Protocol):
     def listar_usuarios(self) -> Sequence[UsuarioAutenticado]: ...
 
     def criar_usuario(self, dados: CriarUsuarioRequest) -> UsuarioAutenticado: ...
+
+    def atualizar_usuario(
+        self, usuario_id: str, dados: AtualizarUsuarioRequest
+    ) -> UsuarioAutenticado: ...
 
     def redefinir_senha(
         self, usuario_id: str, nova_senha: str, *, deve_redefinir_senha: bool = False

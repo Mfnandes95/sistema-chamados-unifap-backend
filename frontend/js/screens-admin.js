@@ -6,19 +6,24 @@
   const me = () => App.me();
   const $ = (root, s) => root.querySelector(s);
   const $$ = (root, s) => [...root.querySelectorAll(s)];
-  const nowIso = () => new Date(DB.HOJE.toISOString().slice(0, 11) + new Date().toTimeString().slice(0, 8)).toISOString();
+  const nowIso = () => new Date().toISOString();
 
   /* =========================================================
      T10 — Relatórios e histórico
      ========================================================= */
   const ABERTOS = ['triagem', 'atribuido', 'reencaminhado', 'atendimento'];
-  const DEF = { de: '2026-08-01', ate: '2026-11-18', cat: '', sit: '', local: '' };
-  let relF = { ...DEF };
+  const hojeStr = () => {
+    const d = new Date();
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const getDef = () => ({ de: '2026-08-01', ate: hojeStr(), cat: '', sit: '', local: '' });
+  let relF = getDef();
 
   function baseRelatorio() {
     const vivos = DB.s.chamados.map(c => {
       const ab = new Date(c.criadoEm);
-      const res = c.historico.find(h => /resolvido/i.test(h.texto) && h.tipo === 'estado');
+      const res = c.historico.find(h => /resolvido|RESOLUCAO/i.test(h.texto) && h.tipo === 'estado');
       return { categoria: c.categoria, estado: c.estado, criadoEm: c.criadoEm, ambiente: c.ambiente, resolucaoDias: res ? (new Date(res.em) - ab) / 864e5 : null };
     });
     return DB.historicoRelatorio.concat(vivos);
@@ -50,7 +55,7 @@
         </div></div>
       <form class="panel no-print" novalidate data-filters style="margin-bottom:20px">
         <div class="panel-body" style="padding-top:20px">
-          <div class="fields-4" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+          <div class="fields-5">
             <div class="field"><label for="de">De</label><input class="input" type="date" id="de" name="de" value="${relF.de}"></div>
             <div class="field"><label for="ate">Até</label><input class="input" type="date" id="ate" name="ate" value="${relF.ate}"></div>
             <div class="field"><label for="cat">Categoria</label><select class="select" id="cat" name="cat"><option value="">Todas</option>${DB.s.categorias.map(c => `<option value="${c.id}" ${relF.cat === c.id ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>
@@ -90,7 +95,7 @@
             <div class="kpi"><div class="k">Ainda em aberto</div><div class="v">${fmt.num(open)}</div><div class="s">Triagem, atribuídos e em atendimento</div></div>
             <div class="kpi"><div class="k">Tempo médio de resolução*</div><div class="v">${t == null ? '—' : fmt.dec(t)}<small>${t == null ? '' : t < 2 && t >= 1 ? 'dia' : 'dias'}</small></div><div class="s">Da abertura à resolução</div></div>
           </section>
-          <div class="grid-main" style="margin-top:20px;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)">
+          <div class="grid-rel" style="margin-top:20px">
             <section class="panel">
               <div class="panel-head"><h2 class="h2">Chamados por categoria</h2></div>
               <div class="panel-body">
@@ -130,8 +135,9 @@
       });
       root.addEventListener('click', async e => {
         if (e.target.closest('[data-clear]')) {
-          relF = { ...DEF };
-          form.de.value = DEF.de; form.ate.value = DEF.ate; form.cat.value = ''; form.sit.value = ''; form.local.value = '';
+          const def = getDef();
+          relF = { ...def };
+          form.de.value = def.de; form.ate.value = def.ate; form.cat.value = ''; form.sit.value = ''; form.local.value = '';
           fieldError($(root, '#ate'), ''); draw();
         }
         const ex = e.target.closest('[data-export]');
@@ -142,12 +148,13 @@
             ex.disabled = false; ex.innerHTML = label;
             if (ex.dataset.export === 'pdf') { window.print(); return; }
             const rows = host._rows || [];
+            const csvSafe = v => { const s = String(v == null ? '' : v).replace(/[\r\n;]+/g, ' ').trim(); return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s; };
             const lines = [
               `Relatório de chamados;UNIFAP`, `Período;${dBR(relF.de)} a ${dBR(relF.ate)}`,
-              `Categoria;${relF.cat ? DB.cat(relF.cat).nome : 'Todas'}`, `Situação;${relF.sit ? (ESTADOS[relF.sit]?.label || 'Em aberto') : 'Todas'}`,
-              `Local;${relF.local ? DB.amb(relF.local).nome : 'Todos'}`, '',
+              `Categoria;${csvSafe(relF.cat ? DB.cat(relF.cat)?.nome || relF.cat : 'Todas')}`, `Situação;${csvSafe(relF.sit ? (ESTADOS[relF.sit]?.label || 'Em aberto') : 'Todas')}`,
+              `Local;${csvSafe(relF.local ? DB.amb(relF.local)?.nome || relF.local : 'Todos')}`, '',
               'Categoria;Abertos;Resolvidos;Em aberto;TMR (dias)',
-              ...rows.map(x => [x.c.nome, x.n, x.done, x.open, x.tmr == null ? '' : fmt.dec(x.tmr)].join(';'))
+              ...rows.map(x => [csvSafe(x.c.nome), x.n, x.done, x.open, x.tmr == null ? '' : fmt.dec(x.tmr)].join(';'))
             ];
             const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
             const a = document.createElement('a');
@@ -296,7 +303,21 @@
             });
             if (!ok) return;
           }
-          u.perfis = perfis; u.acessoAtivo = acesso; u.setor = setor;
+          if (window.UnifapApi && typeof UnifapApi.atualizarUsuario === 'function') {
+            const perfilApi = perfis.includes('admin') ? 'ADMIN'
+              : perfis.includes('gestor') ? 'GESTOR'
+              : perfis.includes('executor') ? 'EXECUTOR' : 'SOLICITANTE';
+            const rUpd = await UnifapApi.atualizarUsuario(u.id, {
+              perfil: perfilApi,
+              setor: setor || null,
+              vinculo_ativo: acesso
+            });
+            if (!rUpd.ok) {
+              toast((rUpd.data && rUpd.data.mensagem) || 'Não foi possível salvar as alterações no servidor.', 'err');
+              return;
+            }
+          }
+          u.perfis = perfis; u.acessoAtivo = acesso; u.vinculoAtivo = acesso; u.setor = setor;
           DB.s.auditoria.push({ em: nowIso(), autor: me().id, texto: `Acesso de ${u.nome} alterado.` });
           DB.save(); toast(`Alterações de ${u.nome} salvas.`);
           drawList(); drawEdit();
@@ -345,21 +366,24 @@
             <div class="field"><label for="nemail">E-mail institucional</label><input class="input" id="nemail" name="email" type="email" placeholder="nome@unifap.br"></div>
             <div class="field"><label for="nsenha">Senha inicial</label><input class="input" id="nsenha" name="senha" type="password" autocomplete="new-password"></div>
             <div class="field"><label for="nperfil">Perfil</label><select class="select" id="nperfil" name="perfil"><option value="SOLICITANTE">Solicitante</option><option value="EXECUTOR">Executor</option><option value="GESTOR">Gestor / triagem</option><option value="ADMIN">Administrador</option></select></div>
+            <div class="field"><label for="nsetor">Setor <span class="opt">(recomendado para executores)</span></label><select class="select" id="nsetor" name="setor"><option value="">Sem setor</option>${SETORES.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select></div>
             <div class="field"><label for="ntipo">Tipo de vínculo</label><select class="select" id="ntipo" name="tipo"><option value="discente">Discente</option><option value="docente">Docente</option><option value="tecnico_administrativo">Técnico-administrativo</option></select></div>
             <label class="auth-check" style="margin-top:10px"><input type="checkbox" name="exigir_troca" checked>O usuário deve redefinir a senha no próximo acesso</label>`,
           confirm: 'Cadastrar',
           validate: (f, form) => {
             const id = f.get('id').replace(/\D/g, ''), nome = f.get('nome').trim();
             const email = f.get('email').trim(), senha = f.get('senha');
+            const perfilSel = f.get('perfil'), setorSel = f.get('setor');
             const eid = form.querySelector('#nid'), en = form.querySelector('#nnome');
-            const ee = form.querySelector('#nemail'), es = form.querySelector('#nsenha');
+            const ee = form.querySelector('#nemail'), es = form.querySelector('#nsenha'), est = form.querySelector('#nsetor');
             const m1 = !id || id.length < 6 ? 'Informe a matrícula/SIAPE (mínimo 6 dígitos).' : '';
             const m2 = nome.length < 3 ? 'Informe o nome completo.' : '';
             const m3 = !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? 'Informe um e-mail válido.' : '';
             const m4 = senha.length < 8 ? 'A senha inicial precisa ter pelo menos 8 caracteres.' : '';
-            fieldError(eid, m1); fieldError(en, m2); fieldError(ee, m3); fieldError(es, m4);
-            if (m1) eid.focus(); else if (m2) en.focus(); else if (m3) ee.focus(); else if (m4) es.focus();
-            return m1 || m2 || m3 || m4;
+            const m5 = perfilSel === 'EXECUTOR' && !setorSel ? 'Escolha o setor do executor.' : '';
+            fieldError(eid, m1); fieldError(en, m2); fieldError(ee, m3); fieldError(es, m4); fieldError(est, m5);
+            if (m1) eid.focus(); else if (m2) en.focus(); else if (m3) ee.focus(); else if (m4) es.focus(); else if (m5) est.focus();
+            return m1 || m2 || m3 || m4 || m5;
           }
         });
         if (!fd) return;
@@ -374,6 +398,7 @@
               email: fd.get('email').trim(),
               senha: fd.get('senha'),
               perfil: fd.get('perfil'),
+              setor: fd.get('setor') || null,
               vinculo: fd.get('tipo'),
               vinculo_ativo: true,
               deve_redefinir_senha: fd.get('exigir_troca') === 'on'
@@ -431,6 +456,14 @@
       const rer = () => App.render();
 
       const drawLocais = () => {
+        // Garante seleção válida quando o catálogo real do Supabase substitui os IDs iniciais
+        if (!msel.campus || !DB.campus(msel.campus)) {
+          const c0 = DB.s.campi[0];
+          const b0 = c0 && DB.s.blocos.find(b => b.campus === c0.id);
+          const a0 = b0 && DB.s.andares.find(a => a.bloco === b0.id);
+          const m0 = a0 && DB.s.ambientes.find(m => m.andar === a0.id);
+          msel = { campus: c0?.id || null, bloco: b0?.id || null, andar: a0?.id || null, ambiente: m0?.id || null };
+        }
         const q = locF.q.trim().toLowerCase();
         const sitOk = x => !locF.sit || (locF.sit === 'a' ? x.ativo : !x.ativo);
         const pass = sitOk;
@@ -441,7 +474,7 @@
           const bate = txt => termos.every(t => Shared.norm(txt).includes(t));
           const achados = [
             ...DB.s.campi.filter(c => bate(c.nome + ' ' + c.codigo)).map(c => ({ k: 'campus', it: c, caminho: 'Universidade Federal do Amapá' })),
-            ...DB.s.blocos.filter(b => bate(b.nome + ' ' + b.codigo + ' ' + DB.campus(b.campus).nome)).map(b => ({ k: 'bloco', it: b, caminho: DB.campus(b.campus).nome })),
+            ...DB.s.blocos.filter(b => bate(b.nome + ' ' + b.codigo + ' ' + (DB.campus(b.campus)?.nome || ''))).map(b => ({ k: 'bloco', it: b, caminho: DB.campus(b.campus)?.nome || 'UNIFAP' })),
             ...Shared.buscaAmbientes(q, false).map(p => ({ k: 'ambiente', it: p.ambiente, caminho: [p.campus.nome, p.bloco.nome, p.andar.nome].join(' › ') }))
           ].filter(r => sitOk(r.it));
           results = `<section class="panel catresults" aria-live="polite">
@@ -478,7 +511,7 @@
               <p class="small muted">${esc(partes.join(' › ') || 'Universidade Federal do Amapá')}; ${n} ${n === 1 ? 'chamado vinculado' : 'chamados vinculados'}</p></div>
               ${it.ativo ? '<span class="tag sm success">' + ic('check_circle') + 'Ativo</span>' : '<span class="tag sm neutral">' + ic('do_not_disturb_on') + 'Inativo</span>'}</div>
             <div class="panel-body">
-              <div class="fields-4" style="grid-template-columns:repeat(${k === 'ambiente' ? 3 : 2},minmax(0,1fr))">
+              <div class="fields-${k === 'ambiente' ? 3 : 2}">
                 <div class="field"><label for="inome">Nome</label><input class="input" id="inome" name="nome" value="${esc(it.nome)}" required></div>
                 ${k !== 'andar' ? `<div class="field"><label for="icod">Código</label><input class="input" id="icod" name="codigo" value="${esc(it.codigo || '')}"><span class="hint">Único dentro do ${k === 'campus' ? 'sistema' : 'campus'}.</span></div>` : ''}
                 ${k === 'ambiente' ? `<div class="field"><label for="itipo">Tipo de ambiente</label><select class="select" id="itipo" name="tipo">${TIPOS_AMBIENTE.map(t => `<option ${it.tipo === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>` : ''}
@@ -496,7 +529,8 @@
             <div class="field" style="flex:1 1 260px"><label for="lq">Buscar local</label><div class="input-icon">${ic('search')}<input class="input" id="lq" type="search" placeholder="Nome ou código, em qualquer campus" value="${esc(locF.q)}"></div></div>
             <div class="field" style="flex:0 1 220px"><label for="ls">Situação</label><select class="select" id="ls"><option value="">Ativos e inativos</option><option value="a" ${locF.sit === 'a' ? 'selected' : ''}>Somente ativos</option><option value="i" ${locF.sit === 'i' ? 'selected' : ''}>Somente inativos</option></select></div>
           </div>
-          ${results}<div class="miller">${cols}</div>${form}`;
+          ${results}<div class="miller">${cols}</div>${form}
+          ${window.UnifapApi ? `<div class="banner info" style="margin-top:20px">${ic('sync')}<div>Catálogo sincronizado com a base da universidade. Alterações feitas aqui valem apenas para visualização nesta sessão.</div></div>` : ''}`;
 
         const lq = $(tp, '#lq');
         lq.addEventListener('input', () => { locF.q = lq.value; const pos = lq.selectionStart; drawLocais(); const n = $(tp, '#lq'); n.focus(); n.setSelectionRange(pos, pos); });
@@ -510,7 +544,7 @@
             if (!nome) return f.nome.focus();
             if (f.codigo) {
               const cod = f.codigo.value.trim();
-              const dup = k !== 'campus' && cod && DB.s[coll[k]].some(x => x.id !== it.id && x.codigo === cod && (k === 'ambiente' ? DB.localPartes(x.id).campus.id === msel.campus : k === 'bloco' ? x.campus === msel.campus : true));
+              const dup = k !== 'campus' && cod && DB.s[coll[k]].some(x => x.id !== it.id && x.codigo === cod && (k === 'ambiente' ? DB.localPartes(x.id)?.campus?.id === msel.campus : k === 'bloco' ? x.campus === msel.campus : true));
               const m = !cod ? 'Informe o código.' : dup ? 'Já existe outro item com esse código neste campus.' : '';
               fieldError(f.codigo, m);
               if (m) return f.codigo.focus();

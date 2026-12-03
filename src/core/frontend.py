@@ -68,28 +68,55 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
 
   // Substitui o catálogo fictício do protótipo pelo catálogo real (Supabase/backend),
   // para que o local escolhido no formulário seja exatamente o local salvo no chamado.
+  const CATEGORIA_META_PADRAO = {
+    predial: { icon: 'construction', setor: 'Manutenção predial', exemplo: 'Portas, janelas, forro, pintura, vazamentos' },
+    eletrica: { icon: 'bolt', setor: 'Elétrica', exemplo: 'Tomadas, lâmpadas, disjuntores, fiação' },
+    refrig: { icon: 'mode_fan', setor: 'Refrigeração', exemplo: 'Ar-condicionado, bebedouros, ventiladores' },
+    ti: { icon: 'lan', setor: 'Tecnologia da informação', exemplo: 'Rede, projetores, computadores de sala' },
+    limpeza: { icon: 'cleaning_services', setor: 'Limpeza', exemplo: 'Sujeira acumulada, lixo, banheiros' }
+  };
+
   function aplicarCatalogoNoFront() {
-    if (!catalogoLocais.length) return false;
-    const campi = [], blocos = [], andares = [], ambientes = [];
-    const vistos = new Set();
-    const ordenados = catalogoLocais.slice().sort((a, b) =>
-      String(a.campus || '').localeCompare(String(b.campus || ''), 'pt-BR')
-      || String(a.bloco).localeCompare(String(b.bloco), 'pt-BR')
-      || (a.andar - b.andar)
-      || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
-    for (const l of ordenados) {
-      const campusNome = l.campus || 'Campus principal';
-      const cid = 'c-' + slugId(campusNome);
-      if (!vistos.has(cid)) { vistos.add(cid); campi.push({ id: cid, nome: campusNome, codigo: campusNome.slice(0, 3).toUpperCase(), ativo: true }); }
-      const bid = cid + '--b-' + slugId(l.bloco);
-      if (!vistos.has(bid)) { vistos.add(bid); blocos.push({ id: bid, campus: cid, nome: l.bloco, codigo: l.bloco, ativo: true }); }
-      const aid = bid + '--a-' + l.andar;
-      if (!vistos.has(aid)) { vistos.add(aid); andares.push({ id: aid, bloco: bid, nome: l.andar === 0 ? 'Térreo' : l.andar + 'º andar', ativo: true }); }
-      ambientes.push({ id: l.id, andar: aid, nome: l.nome, codigo: l.id, tipo: TIPO_LOCAL_FRONT[l.tipo] || 'Área comum', ativo: true });
+    let mudou = false;
+    if (catalogoLocais.length) {
+      const campi = [], blocos = [], andares = [], ambientes = [];
+      const vistos = new Set();
+      const ordenados = catalogoLocais.slice().sort((a, b) =>
+        String(a.campus || '').localeCompare(String(b.campus || ''), 'pt-BR')
+        || String(a.bloco).localeCompare(String(b.bloco), 'pt-BR')
+        || (a.andar - b.andar)
+        || String(a.nome).localeCompare(String(b.nome), 'pt-BR', { numeric: true }));
+      for (const l of ordenados) {
+        const campusNome = l.campus || 'Campus principal';
+        const cid = 'c-' + slugId(campusNome);
+        if (!vistos.has(cid)) { vistos.add(cid); campi.push({ id: cid, nome: campusNome, codigo: campusNome.slice(0, 3).toUpperCase(), ativo: true }); }
+        const bid = cid + '--b-' + slugId(l.bloco);
+        if (!vistos.has(bid)) { vistos.add(bid); blocos.push({ id: bid, campus: cid, nome: l.bloco, codigo: l.bloco, ativo: true }); }
+        const aid = bid + '--a-' + l.andar;
+        if (!vistos.has(aid)) { vistos.add(aid); andares.push({ id: aid, bloco: bid, nome: l.andar === 0 ? 'Térreo' : l.andar + 'º andar', ativo: true }); }
+        ambientes.push({ id: l.id, andar: aid, nome: l.nome, codigo: l.id, tipo: TIPO_LOCAL_FRONT[l.tipo] || 'Área comum', ativo: true });
+      }
+      const antes = JSON.stringify(DB.s.ambientes.map(a => a.id));
+      DB.s.campi = campi; DB.s.blocos = blocos; DB.s.andares = andares; DB.s.ambientes = ambientes;
+      if (antes !== JSON.stringify(ambientes.map(a => a.id))) mudou = true;
     }
-    const antes = JSON.stringify(DB.s.ambientes.map(a => a.id));
-    DB.s.campi = campi; DB.s.blocos = blocos; DB.s.andares = andares; DB.s.ambientes = ambientes;
-    return antes !== JSON.stringify(ambientes.map(a => a.id));
+    if (catalogoCategorias.length) {
+      const catsReais = [];
+      const vistas = new Set();
+      for (const c of catalogoCategorias) {
+        const fid = categoriaParaFront(c.id);
+        if (vistas.has(fid)) continue;
+        vistas.add(fid);
+        const meta = CATEGORIA_META_PADRAO[fid] || { icon: 'category', setor: 'Manutenção predial', exemplo: 'Solicitações desta categoria' };
+        catsReais.push({ id: fid, nome: c.nome, icon: meta.icon, setor: meta.setor, ativo: true, exemplo: meta.exemplo });
+      }
+      if (catsReais.length) {
+        const antesCat = JSON.stringify(DB.s.categorias.map(c => c.id + ':' + c.ativo));
+        DB.s.categorias = catsReais;
+        if (antesCat !== JSON.stringify(catsReais.map(c => c.id + ':' + c.ativo))) mudou = true;
+      }
+    }
+    return mudou;
   }
 
   async function garantirCatalogo(forcar) {
@@ -98,12 +125,15 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
       const rl = await api('GET', '/catalogo/locais');
       if (rl.ok && Array.isArray(rl.data) && rl.data.length) {
         catalogoLocais = rl.data;
-        mudouCatalogo = aplicarCatalogoNoFront();
+        mudouCatalogo = aplicarCatalogoNoFront() || mudouCatalogo;
       }
     }
     if (forcar || !catalogoCategorias.length) {
       const rc = await api('GET', '/catalogo/categorias');
-      if (rc.ok && Array.isArray(rc.data)) catalogoCategorias = rc.data;
+      if (rc.ok && Array.isArray(rc.data) && rc.data.length) {
+        catalogoCategorias = rc.data;
+        mudouCatalogo = aplicarCatalogoNoFront() || mudouCatalogo;
+      }
     }
     return mudouCatalogo;
   }
@@ -154,6 +184,19 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     } catch (e) { /* ok */ }
   }
 
+  function encerrarSessaoExpirada() {
+    setToken('');
+    saveMap({});
+    DB.s.chamados = [];
+    DB.s.usuarios = [];
+    DB.s.sessao = null;
+    originalSave();
+    anterior = snapshot();
+    if (!String(location.hash || '').startsWith('#/login')) {
+      location.hash = '#/login?expirou';
+    }
+  }
+
   async function api(method, path, body) {
     const headers = { 'Content-Type': 'application/json' };
     const tok = getToken();
@@ -174,6 +217,9 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
     if (window.UnifapApi) window.UnifapApi.ultimo = { method, path, status: res.status, data };
+    if (res.status === 401 && tok && !path.startsWith('/auth/login')) {
+      encerrarSessaoExpirada();
+    }
     return { ok: res.ok, status: res.status, data };
   }
 
@@ -234,20 +280,23 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     return (DB.s.ambientes[0] && DB.s.ambientes[0].id) || 'mz-b-2-x1';
   }
 
-  function garantirUsuarioLocal(id, nomeFallback) {
+  function garantirUsuarioLocal(id, nomeFallback, perfilHint, setorHint) {
     if (!id) return;
-    if (!DB.user(id)) {
+    const u = DB.user(id);
+    if (!u) {
       DB.s.usuarios.push({
         id,
         nome: nomeFallback || 'Usuário UNIFAP',
         login: id.slice(0, 8),
         ident: id.slice(0, 8),
-        tipo: 'Discente',
+        tipo: perfilHint === 'executor' ? 'Servidor' : 'Discente',
         vinculoAtivo: true,
         acessoAtivo: true,
-        perfis: ['solicitante'],
-        setor: ''
+        perfis: perfilHint === 'executor' ? ['executor', 'solicitante'] : ['solicitante'],
+        setor: setorHint || ''
       });
+    } else if (nomeFallback && (u.nome === 'Solicitante' || u.nome === 'Executor' || u.nome === 'Equipe' || u.nome === 'Usuário UNIFAP')) {
+      u.nome = nomeFallback;
     }
   }
 
@@ -312,7 +361,7 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     const geracaoInicial = geracaoEscrita;
     const obsoleto = () => escritasEmAndamento > 0 || geracaoInicial !== geracaoEscrita;
     try {
-      // Só consulta /usuarios quando o perfil atual for admin (evita 403 desnecessários)
+      // Admin carrega lista completa de usuários; Gestor carrega executores ativos para atribuição
       if (DB.can('admin')) {
         const ru = await api('GET', '/usuarios');
         if (ru.ok && Array.isArray(ru.data)) {
@@ -325,6 +374,27 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
               : u.perfil === 'EXECUTOR' ? ['executor', 'solicitante'] : ['solicitante'],
             setor: u.setor || ''
           }));
+        }
+      } else if (DB.can('gestor')) {
+        const re = await api('GET', '/triagem/executores');
+        if (re.ok && Array.isArray(re.data)) {
+          for (const ex of re.data) {
+            const atual = DB.user(ex.id);
+            if (!atual) {
+              DB.s.usuarios.push({
+                id: ex.id, nome: ex.nome, login: ex.id.slice(0, 8), ident: ex.id.slice(0, 8),
+                tipo: 'Servidor', vinculoAtivo: ex.vinculo_ativo !== false,
+                acessoAtivo: ex.vinculo_ativo !== false, perfis: ['executor', 'solicitante'],
+                setor: ex.setor || ''
+              });
+            } else {
+              atual.nome = ex.nome || atual.nome;
+              atual.setor = ex.setor || '';
+              atual.acessoAtivo = ex.vinculo_ativo !== false;
+              atual.vinculoAtivo = ex.vinculo_ativo !== false;
+              if (!atual.perfis.includes('executor')) atual.perfis.push('executor');
+            }
+          }
         }
       }
 
@@ -343,29 +413,92 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
         const d = rd.data;
         const histApi = rh.ok && Array.isArray(rh.data) ? rh.data : [];
 
-        garantirUsuarioLocal(d.solicitante_id, 'Solicitante');
-        if (d.executor_id) garantirUsuarioLocal(d.executor_id, 'Executor');
+        garantirUsuarioLocal(d.solicitante_id, d.solicitante_nome || 'Solicitante');
+        if (d.executor_id) garantirUsuarioLocal(d.executor_id, d.executor_nome || 'Executor', 'executor');
 
-        const historicoFront = histApi.map(h => {
-          garantirUsuarioLocal(h.ator_id, 'Equipe');
-          return {
-            em: h.registrado_em,
-            autor: h.ator_id,
-            tipo: h.acao === 'AVALIACAO_FECHAMENTO' ? 'avaliacao'
-              : h.acao.includes('COMENTARIO') ? 'comentario' : 'estado',
-            texto: h.detalhe ? `${h.acao}: ${h.detalhe}` : h.acao,
-            publico: !h.acao.includes('INTERNO') && h.acao !== 'OBSERVACAO_ATRIBUICAO'
-          };
-        });
-        if (!historicoFront.length) {
-          historicoFront.push({
-            em: d.criado_em, autor: d.solicitante_id, tipo: 'estado',
-            texto: 'Chamado registrado no sistema.', publico: true
-          });
-        }
+        const formatarEvento = (h) => {
+          const acao = String(h.acao || '').toUpperCase();
+          const det = h.detalhe ? String(h.detalhe).trim() : '';
+          if (acao === 'ABERTURA') {
+            return { tipo: 'estado', publico: true, texto: det ? `Chamado aberto. ${det.replace(/CRITICA|ALTA/gi, 'alta').replace(/MEDIA/gi, 'média').replace(/BAIXA/gi, 'baixa')}.` : 'Chamado aberto.' };
+          }
+          if (acao === 'ATRIBUICAO') {
+            const mExe = det.match(/Executor\s+([0-9a-f-]{8,36}|[\w-]+)/i);
+            const exeId = mExe ? mExe[1] : d.executor_id;
+            const exeUser = exeId ? DB.user(exeId) : null;
+            const nomeExe = exeUser && exeUser.nome !== 'Executor' ? exeUser.nome : '';
+            const setor = catObj ? catObj.setor : 'equipe responsável';
+            return { tipo: 'estado', publico: true, texto: `Atribuído à equipe ${setor}${nomeExe ? ` (${nomeExe})` : ''}.` };
+          }
+          if (acao === 'OBSERVACAO_ATRIBUICAO') {
+            return { tipo: 'comentario', publico: false, texto: det || 'Observação interna registrada na atribuição.' };
+          }
+          if (acao === 'INICIO_ATENDIMENTO') {
+            return { tipo: 'estado', publico: true, texto: 'Atendimento iniciado.' };
+          }
+          if (acao === 'RESOLUCAO') {
+            return { tipo: 'estado', publico: true, texto: det ? `Marcado como resolvido. ${det}` : 'Marcado como resolvido.' };
+          }
+          if (acao === 'AVALIACAO_FECHAMENTO') {
+            return { tipo: 'avaliacao', publico: true, texto: det ? `Avaliação registrada: ${det.replace(/^Nota\s*/i, '')} de 5.` : 'Chamado concluído e avaliado.' };
+          }
+          if (acao === 'FECHAMENTO_AUTOMATICO') {
+            return { tipo: 'estado', publico: true, texto: det ? `Concluído automaticamente. ${det}` : 'Concluído automaticamente após o prazo.' };
+          }
+          if (acao === 'REABERTURA') {
+            return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado pelo solicitante: ${det}` : 'Chamado reaberto pelo solicitante.' };
+          }
+          if (acao === 'REENCAMINHAMENTO') {
+            return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado: ${det}` : 'Reencaminhado para nova triagem.' };
+          }
+          if (acao === 'CANCELAMENTO') {
+            return { tipo: 'estado', publico: true, texto: det ? `Cancelado: ${det}` : 'Cancelado.' };
+          }
+          if (acao === 'EVIDENCIA') {
+            return { tipo: 'anexo', publico: true, texto: det ? `Evidência anexada: ${det}` : 'Evidência anexada.' };
+          }
+          if (acao.includes('COMENTARIO')) {
+            return { tipo: 'comentario', publico: !acao.includes('INTERNO'), texto: det };
+          }
+          return { tipo: 'estado', publico: !acao.includes('INTERNO'), texto: det ? `${h.acao}: ${det}` : h.acao };
+        };
 
         const catFront = categoriaParaFront(d.categoria_id);
         const catObj = DB.cat(catFront);
+        const historicoFront = [];
+        for (const h of histApi) {
+          garantirUsuarioLocal(h.ator_id, 'Equipe');
+          const ev = formatarEvento(h);
+          // Comentários internos em chamado_historico vêm sem detalhe; o texto real vem em d.comentarios
+          if (ev.tipo === 'comentario' && !ev.texto) continue;
+          historicoFront.push({
+            em: h.registrado_em,
+            autor: h.ator_id,
+            tipo: ev.tipo,
+            texto: ev.texto,
+            publico: ev.publico
+          });
+        }
+        for (const com of (d.comentarios || [])) {
+          garantirUsuarioLocal(com.autor_id, 'Equipe');
+          const jaTem = historicoFront.some(x => x.texto === com.texto && x.autor === com.autor_id);
+          if (!jaTem && com.texto) {
+            historicoFront.push({
+              em: com.criado_em,
+              autor: com.autor_id,
+              tipo: 'comentario',
+              texto: com.texto,
+              publico: !com.interno
+            });
+          }
+        }
+        historicoFront.sort((a, b) => String(a.em || '').localeCompare(String(b.em || '')));
+        if (!historicoFront.length) {
+          historicoFront.push({
+            em: d.criado_em, autor: d.solicitante_id, tipo: 'estado',
+            texto: 'Chamado aberto.', publico: true
+          });
+        }
         return {
           id: proto,
           categoria: catFront,
@@ -422,12 +555,26 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     }
   }
 
+  let promessaInicio = null;
+  let usuarioInicio = null;
+
   async function autenticarSessao(userId) {
     if (!userId || !getToken()) return;
-    await detectarModo();
-    const mudouCatalogo = await garantirCatalogo(true);
-    if (mudouCatalogo) { originalSave(); renderSeguro(); }
-    await carregarChamadosDoBackend();
+    if (promessaInicio && usuarioInicio === userId) return promessaInicio;
+    usuarioInicio = userId;
+    promessaInicio = (async () => {
+      await detectarModo();
+      const mudouCatalogo = await garantirCatalogo(true);
+      if (mudouCatalogo) { originalSave(); renderSeguro(); }
+      await carregarChamadosDoBackend();
+    })().finally(() => {
+      promessaInicio = null;
+    });
+    return promessaInicio;
+  }
+
+  async function atualizarUsuarioApi(id, dados) {
+    return api('PATCH', '/usuarios/' + encodeURIComponent(id), dados);
   }
 
   function payloadChamado(c) {
@@ -541,19 +688,27 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     if (!protocolo) return;
 
     if (antes.estado !== depois.estado) {
+      const novosHist = depois.historico.slice(antes.historico.length);
       if (depois.estado === 'atribuido') {
-        const obsEv = depois.historico.slice(antes.historico.length).find(h => h.publico === false);
+        const obsEv = novosHist.find(h => h.publico === false);
         const rAt = await api('POST', '/triagem/' + protocolo + '/atribuir', {
           executor_id: executorIdApi(depois.executor),
           observacao: obsEv ? obsEv.texto : null
         });
         avisar(rAt, 'Falha ao salvar atribuição no servidor.');
+      } else if ((depois.estado === 'reencaminhado' || depois.estado === 'atendimento') && antes.estado === 'resolvido') {
+        const evReab = novosHist.find(h => h.tipo === 'estado');
+        const txtReab = evReab ? evReab.texto.replace(/^Solicitante informou que o problema continua:\s*/i, '').trim() : '';
+        const motivoReab = txtReab.length >= 10 ? txtReab : 'Solicitante informou que o problema continua.';
+        const rRb = await api('POST', '/chamados/' + protocolo + '/reabrir', { motivo: motivoReab });
+        avisar(rRb, 'Falha ao reabrir chamado no servidor.');
       } else if (depois.estado === 'atendimento') {
         const rIn = await api('POST', '/chamados/' + protocolo + '/iniciar');
         avisar(rIn, 'Falha ao iniciar atendimento no servidor.');
       } else if (depois.estado === 'resolvido') {
-        const sol = depois.historico.slice(antes.historico.length).find(h => h.tipo === 'comentario');
-        const texto = sol && sol.texto.length >= 10 ? sol.texto : 'Atendimento concluído pela equipe técnica.';
+        const solEv = novosHist.find(h => h.tipo === 'estado' || h.tipo === 'comentario');
+        const txtSol = solEv ? solEv.texto.replace(/^Marcado como resolvido\.\s*/i, '').trim() : '';
+        const texto = txtSol.length >= 10 ? txtSol : 'Atendimento concluído pela equipe técnica.';
         const rRes = await api('POST', '/chamados/' + protocolo + '/resolver', { solucao: texto });
         avisar(rRes, 'Falha ao registrar resolução no servidor.');
       } else if (depois.estado === 'concluido') {
@@ -567,13 +722,17 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
         });
         avisar(rAv, 'Não foi possível registrar a avaliação no servidor.');
       } else if (depois.estado === 'reencaminhado') {
+        const evRe = novosHist.find(h => h.tipo === 'estado');
+        const txtRe = evRe ? evRe.texto.replace(/^Reencaminhado para [^:]+:\s*/i, '').trim() : '';
         const rRe = await api('POST', '/triagem/' + protocolo + '/reencaminhar', {
-          motivo: 'Reencaminhado pela equipe técnica para nova triagem.'
+          motivo: txtRe.length >= 10 ? txtRe : 'Reencaminhado pela equipe técnica para nova triagem.'
         });
         avisar(rRe, 'Falha ao reencaminhar chamado no servidor.');
       } else if (depois.estado === 'cancelado') {
+        const evCa = novosHist.find(h => h.tipo === 'estado');
+        const txtCa = evCa ? evCa.texto.replace(/^Cancelado pelo solicitante:?\s*/i, '').replace(/\.$/, '').trim() : '';
         const rCa = await api('POST', '/chamados/' + protocolo + '/cancelar', {
-          motivo: 'Cancelado pelo usuário na interface.'
+          motivo: txtCa.length >= 10 ? txtCa : 'Cancelado pelo solicitante na interface.'
         });
         avisar(rCa, 'Falha ao cancelar chamado no servidor.');
       }
@@ -666,6 +825,20 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     renderPendente = false;
     if (DB.s.sessao && getToken()) carregarChamadosDoBackend().catch(() => {});
   });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && DB.s.sessao && getToken()) {
+      carregarChamadosDoBackend().catch(() => {});
+    }
+  });
+  const tentarRenderPendente = () => {
+    if (!renderPendente) return;
+    setTimeout(() => {
+      if (renderPendente && !telaComEdicao()) renderSeguro();
+    }, 120);
+  };
+  document.addEventListener('focusout', tentarRenderPendente);
+  const dlgGlobal = document.getElementById('dialog');
+  if (dlgGlobal) dlgGlobal.addEventListener('close', tentarRenderPendente);
   setInterval(() => {
     if (DB.s.sessao && getToken() && !document.hidden) {
       carregarChamadosDoBackend().catch(() => {});
@@ -676,7 +849,9 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     get token() { return getToken(); },
     get protocolos() { return loadMap(); },
     sincronizar: carregarChamadosDoBackend,
+    aguardarInicio: autenticarSessao,
     criarChamado: criarChamadoApi,
+    atualizarUsuario: atualizarUsuarioApi,
     garantirCatalogo,
     ultimo: null,
     api
@@ -695,11 +870,16 @@ def montar_frontend(
         return False
 
     html_original = index_path.read_text(encoding="utf-8")
-    marcador = '<script src="js/data.js?v=24"></script>'
-    injetado = marcador + '\n  <script src="/bridge.js"></script>'
+    injetado = False
+    linhas_html: list[str] = []
+    for linha in html_original.splitlines(keepends=True):
+        linhas_html.append(linha)
+        if not injetado and '<script src="js/data.js' in linha:
+            linhas_html.append('  <script src="/bridge.js"></script>\n')
+            injetado = True
     html_servido = (
-        html_original.replace(marcador, injetado, 1)
-        if marcador in html_original
+        "".join(linhas_html)
+        if injetado
         else html_original.replace("</body>", '  <script src="/bridge.js"></script>\n</body>', 1)
     )
 
