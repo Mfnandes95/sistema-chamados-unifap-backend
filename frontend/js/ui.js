@@ -14,7 +14,11 @@
     hora: iso => { const d = new Date(iso); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; },
     dataHora: iso => `${fmt.data(iso)} às ${fmt.hora(iso)}`,
     relativo(iso) {
-      const dias = Math.floor((DB.HOJE - new Date(iso)) / 864e5);
+      const agora = new Date();
+      const d = new Date(iso);
+      const hoje0 = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
+      const alvo0 = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const dias = Math.round((hoje0 - alvo0) / 864e5);
       if (dias <= 0) return 'hoje';
       if (dias === 1) return 'ontem';
       if (dias < 30) return `há ${dias} dias`;
@@ -22,7 +26,7 @@
     },
     num: n => n.toLocaleString('pt-BR'),
     dec: (n, c = 1) => n.toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c }),
-    iniciais: nome => nome.split(' ').filter(Boolean).map(p => p[0]).filter((_, i, a) => i === 0 || i === a.length - 1).join('').toUpperCase()
+    iniciais: nome => String(nome || '').split(' ').filter(Boolean).map(p => p[0]).filter((_, i, a) => i === 0 || i === a.length - 1).join('').toUpperCase() || '?'
   };
 
   function tag(estado, sm) {
@@ -39,28 +43,28 @@
   function trailPos(c) {
     if (c.estado === 'cancelado') {
       // em que passo estava quando foi cancelado (aguardando triagem ou atribuído)
-      const foiAtribuido = c.historico.some(h => /Atribuído/.test(h.texto));
+      const foiAtribuido = c.historico.some(h => /Atribuído|ATRIBUICAO/i.test(h.texto));
       return { step: foiAtribuido ? 1 : 0, cls: 'cancel' };
     }
-    const e = ESTADOS[c.estado];
+    const e = ESTADOS[c.estado] || ESTADOS.triagem;
     return { step: e.step, cls: c.estado === 'concluido' || c.estado === 'resolvido' ? 'done' : c.estado === 'reencaminhado' ? 'redirect' : '' };
   }
   function mtrail(c) {
     const { step, cls } = trailPos(c);
-    const segs = TRILHA.map((_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('');
+    const segs = TRILHA.map((_, i) => `<i class="${i <= step ? (i === step ? 'on last' : 'on') : ''}"></i>`).join('');
     return `<span class="mtrail ${cls}" aria-hidden="true">${segs}</span>`;
   }
   function trail(c) {
     const { step, cls } = trailPos(c);
     const quando = {};
     c.historico.forEach(h => {
-      if (/aberto/i.test(h.texto) && !quando.triagem) quando.triagem = h.em;
-      if (/^Atribuído/.test(h.texto) && !quando.atribuido) quando.atribuido = h.em;
-      if (/Reencaminhado/.test(h.texto)) quando.atribuido = h.em;
-      if (/Atendimento iniciado/.test(h.texto)) quando.atendimento = h.em;
-      if (/resolvido/i.test(h.texto) && h.tipo === 'estado') quando.resolvido = h.em;
-      if (/Cancelado/.test(h.texto)) quando.cancelado = h.em;
-      if (h.tipo === 'avaliacao' || /Ciência|Concluído/.test(h.texto)) quando.concluido = h.em;
+      if (/aberto|ABERTURA/i.test(h.texto) && !quando.triagem) quando.triagem = h.em;
+      if (/^Atribuído|ATRIBUICAO/i.test(h.texto) && !quando.atribuido) quando.atribuido = h.em;
+      if (/Reencaminhado|REENCAMINHAMENTO|REABERTURA/i.test(h.texto)) quando.atribuido = h.em;
+      if (/Atendimento iniciado|INICIO_ATENDIMENTO/i.test(h.texto)) quando.atendimento = h.em;
+      if (/resolvido|RESOLUCAO/i.test(h.texto) && h.tipo === 'estado') quando.resolvido = h.em;
+      if (/Cancelado|CANCELAMENTO/i.test(h.texto)) quando.cancelado = h.em;
+      if (h.tipo === 'avaliacao' || /Ciência|Concluído|AVALIACAO_FECHAMENTO|FECHAMENTO_AUTOMATICO/i.test(h.texto)) quando.concluido = h.em;
     });
     const fill = step <= 0 ? 0 : (step / (TRILHA.length - 1)) * 80;
     const items = TRILHA.map((k, i) => {
@@ -83,12 +87,15 @@
 
   /* Linha de chamado (listas T05 e T11) */
   function ticketRow(c, href, opts = {}) {
-    const cat = DB.cat(c.categoria);
+    const cat = DB.cat(c.categoria) || { icon: 'help', nome: 'Geral' };
     const p = DB.localPartes(c.ambiente);
+    const localHtml = p
+      ? `${esc(p.ambiente.nome)}<small>${esc(p.bloco.nome)}, ${esc(p.andar.nome)}</small>`
+      : `${esc(c.ambiente || '—')}`;
     return `<li><a class="trow" href="${href}">
       <span class="pid protocolo">${esc(c.id)}<small>${fmt.relativo(c.criadoEm)}</small></span>
       <span class="what"><b>${ic(cat.icon)}${esc(cat.nome)}</b><p>${esc(c.descricao)}</p></span>
-      <span class="where">${esc(p.ambiente.nome)}<small>${esc(p.bloco.nome)}, ${esc(p.andar.nome)}</small></span>
+      <span class="where">${localHtml}</span>
       <span class="when">${opts.secondary || prio(c.prioridade)}</span>
       <span class="state">${tag(c.estado, true)}${mtrail(c)}</span>
     </a></li>`;
@@ -106,11 +113,19 @@
   /* Avisos */
   function toast(msg, kind) {
     const host = document.getElementById('toasts');
+    if (typeof host.showPopover === 'function' && host.hasAttribute('popover')) {
+      try { if (!host.matches(':popover-open')) host.showPopover(); } catch (err) { /* fallback CSS */ }
+    }
     const el = document.createElement('div');
     el.className = 'toast' + (kind === 'err' ? ' err' : '');
     el.innerHTML = ic(kind === 'err' ? 'error' : 'check_circle', 'fill') + `<span>${esc(msg)}</span>`;
     host.appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    setTimeout(() => {
+      el.remove();
+      if (!host.children.length && typeof host.hidePopover === 'function' && host.hasAttribute('popover')) {
+        try { if (host.matches(':popover-open')) host.hidePopover(); } catch (err) { /* ok */ }
+      }
+    }, 4200);
   }
 
   /* Diálogo: devolve uma Promise com o FormData (ou null se cancelado) */

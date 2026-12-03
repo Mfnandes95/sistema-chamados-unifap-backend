@@ -8,7 +8,7 @@
   const $$ = (root, s) => [...root.querySelectorAll(s)];
   const ORD = ['alta', 'media', 'baixa'];
   const SETORES_OP = SETORES.filter(s => !['Administração do campus', 'Reitoria'].includes(s));
-  const now = () => new Date(DB.HOJE.toISOString().slice(0, 11) + new Date().toTimeString().slice(0, 8)).toISOString();
+  const now = () => new Date().toISOString();
 
   /* =========================================================
      T07 — Fila geral de triagem
@@ -19,8 +19,8 @@
   const nomeNum = (a, b) => a.localeCompare(b, 'pt-BR', { numeric: true });
   const ORDENS = {
     id: (a, b) => nomeNum(a.id, b.id),
-    cat: (a, b) => nomeNum(DB.cat(a.categoria).nome, DB.cat(b.categoria).nome),
-    local: (a, b) => nomeNum(DB.amb(a.ambiente).nome, DB.amb(b.ambiente).nome),
+    cat: (a, b) => nomeNum((DB.cat(a.categoria)?.nome || ''), (DB.cat(b.categoria)?.nome || '')),
+    local: (a, b) => nomeNum((DB.amb(a.ambiente)?.nome || a.ambiente || ''), (DB.amb(b.ambiente)?.nome || b.ambiente || '')),
     prio: (a, b) => ORD.indexOf(a.prioridade) - ORD.indexOf(b.prioridade) || a.criadoEm.localeCompare(b.criadoEm),
     espera: (a, b) => a.criadoEm.localeCompare(b.criadoEm)
   };
@@ -29,7 +29,7 @@
     render() {
       const gestor = DB.can('gestor');
       const abertos = DB.s.chamados.filter(c => Shared.ABERTOS.includes(c.estado));
-      const blocosUsados = [...new Set(abertos.map(c => DB.localPartes(c.ambiente).bloco.id))].map(id => DB.bloco(id));
+      const blocosUsados = [...new Set(abertos.map(c => DB.localPartes(c.ambiente)?.bloco?.id).filter(Boolean))].map(id => DB.bloco(id)).filter(Boolean);
       return `<div class="pagehead"><div><h1 class="h1">Fila de triagem</h1>
         <p class="lede">Chamados novos, ordenados por prioridade e pelo tempo de espera.${gestor ? ' Atribua cada um à equipe responsável.' : ''}</p></div></div>
       ${gestor ? '' : `<div class="banner info" style="margin-bottom:20px">${ic('visibility')}<div>Você pode consultar a fila. A atribuição inicial é feita pela gestão.</div></div>`}
@@ -41,7 +41,7 @@
           </div>
         </div>
         <form class="toolbar" data-filters>
-          <div class="field"><label for="f-bloco">Bloco</label><select class="select" id="f-bloco" name="bloco"><option value="">Todos</option>${blocosUsados.map(b => `<option value="${b.id}" ${filaF.bloco === b.id ? 'selected' : ''}>${esc(b.nome)} (${esc(DB.campus(b.campus).codigo)})</option>`).join('')}</select></div>
+          <div class="field"><label for="f-bloco">Bloco</label><select class="select" id="f-bloco" name="bloco"><option value="">Todos</option>${blocosUsados.map(b => `<option value="${b.id}" ${filaF.bloco === b.id ? 'selected' : ''}>${esc(b.nome)}${DB.campus(b.campus) ? ` (${esc(DB.campus(b.campus).codigo)})` : ''}</option>`).join('')}</select></div>
           <div class="field"><label for="f-andar">Andar</label><select class="select" id="f-andar" name="andar"><option value="">Todos</option></select></div>
           <div class="field"><label for="f-amb">Sala</label><select class="select" id="f-amb" name="amb"><option value="">Todas</option></select></div>
           <div class="field"><label for="f-cat">Categoria</label><select class="select" id="f-cat" name="cat"><option value="">Todas</option>${DB.s.categorias.map(c => `<option value="${c.id}" ${filaF.cat === c.id ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></div>
@@ -57,7 +57,7 @@
       const fAndar = $(root, '#f-andar'), fAmb = $(root, '#f-amb');
       const abertos = () => DB.s.chamados.filter(c => Shared.ABERTOS.includes(c.estado));
       const fillDeps = () => {
-        const used = abertos().map(c => DB.localPartes(c.ambiente));
+        const used = abertos().map(c => DB.localPartes(c.ambiente)).filter(Boolean);
         const andares = [...new Map(used.filter(p => p.bloco.id === filaF.bloco).map(p => [p.andar.id, p.andar])).values()];
         fAndar.innerHTML = `<option value="">Todos</option>` + andares.map(a => `<option value="${a.id}" ${filaF.andar === a.id ? 'selected' : ''}>${esc(a.nome)}</option>`).join('');
         fAndar.disabled = !filaF.bloco;
@@ -69,16 +69,16 @@
         const base = abertos().filter(c => filaF.modo === 'todos' || c.estado === 'triagem');
         const res = base.filter(c => {
           const p = DB.localPartes(c.ambiente);
-          return (!filaF.bloco || p.bloco.id === filaF.bloco) && (!filaF.andar || p.andar.id === filaF.andar) && (!filaF.amb || p.ambiente.id === filaF.amb) &&
+          return (!filaF.bloco || (p && p.bloco.id === filaF.bloco)) && (!filaF.andar || (p && p.andar.id === filaF.andar)) && (!filaF.amb || (p && p.ambiente.id === filaF.amb)) &&
             (!filaF.cat || c.categoria === filaF.cat) && (!filaF.prio || c.prioridade === filaF.prio);
         }).sort((a, b) => ORDENS[filaSort.col](a, b) * filaSort.dir);
         const anyFilter = filaF.bloco || filaF.andar || filaF.amb || filaF.cat || filaF.prio;
         // Etiquetas dos filtros ativos, cada uma removível
         const ativos = [
-          filaF.bloco && ['bloco', 'Bloco', DB.bloco(filaF.bloco).nome],
-          filaF.andar && ['andar', 'Andar', DB.andar(filaF.andar).nome],
-          filaF.amb && ['amb', 'Sala', DB.amb(filaF.amb).nome],
-          filaF.cat && ['cat', 'Categoria', DB.cat(filaF.cat).nome],
+          filaF.bloco && DB.bloco(filaF.bloco) && ['bloco', 'Bloco', DB.bloco(filaF.bloco).nome],
+          filaF.andar && DB.andar(filaF.andar) && ['andar', 'Andar', DB.andar(filaF.andar).nome],
+          filaF.amb && DB.amb(filaF.amb) && ['amb', 'Sala', DB.amb(filaF.amb).nome],
+          filaF.cat && DB.cat(filaF.cat) && ['cat', 'Categoria', DB.cat(filaF.cat).nome],
           filaF.prio && ['prio', 'Prioridade', PRIORIDADES[filaF.prio].label]
         ].filter(Boolean);
         const chips = ativos.length ? `<div class="activefilters"><span class="small muted">Filtrando por</span>${ativos.map(([k, l, v]) =>
@@ -92,11 +92,14 @@
         host.innerHTML = `${chips}<div class="tablewrap"><table class="table stack-mobile">
           <thead><tr>${th('id', 'Protocolo')}${th('cat', 'Categoria')}${th('local', 'Local')}${th('prio', 'Prioridade')}${th('espera', 'Espera')}<th>Situação</th><th class="r"><span class="sr-only">Ações</span></th></tr></thead>
           <tbody>${res.map(c => {
-            const p = DB.localPartes(c.ambiente), cat = DB.cat(c.categoria);
+            const p = DB.localPartes(c.ambiente), cat = DB.cat(c.categoria) || { icon: 'help', nome: 'Geral' };
+            const localTd = p
+              ? `${esc(p.ambiente.nome)}<span class="cellsub">${esc(p.bloco.nome)}, ${esc(p.andar.nome)}, ${esc(p.campus.codigo)}</span>`
+              : `${esc(c.ambiente || '—')}`;
             return `<tr>
               <td class="protocolo"><a href="#/operacao/${c.id}">${esc(c.id)}</a></td>
               <td data-l="Categoria"><span class="catcell">${ic(cat.icon)}${esc(cat.nome)}</span><span class="cellsub">${c.anexos.length ? `${ic('attach_file')} ${c.anexos.length}` : ''}</span></td>
-              <td data-l="Local">${esc(p.ambiente.nome)}<span class="cellsub">${esc(p.bloco.nome)}, ${esc(p.andar.nome)}, ${esc(p.campus.codigo)}</span></td>
+              <td data-l="Local">${localTd}</td>
               <td data-l="Prioridade">${prio(c.prioridade)}</td>
               <td data-l="Aberto">${fmt.relativo(c.criadoEm)}<span class="cellsub">${fmt.data(c.criadoEm)}</span></td>
               <td>${tag(c.estado, true)}</td>
@@ -151,8 +154,8 @@
 
   /* Resumo compacto de chamado (atribuição) */
   function resumo(c) {
-    const cat = DB.cat(c.categoria);
-    const autor = DB.user(c.autor);
+    const cat = DB.cat(c.categoria) || { nome: 'Geral' };
+    const autor = DB.user(c.autor) || { nome: 'Solicitante', tipo: 'Usuário' };
     return `<section class="panel">
       <div class="panel-head"><h2 class="h2">Resumo do chamado</h2>${tag(c.estado, true)}</div>
       <div class="panel-body stack">
@@ -164,7 +167,7 @@
           <dt>Aberto em</dt><dd>${fmt.dataHora(c.criadoEm)}</dd>
         </dl>
         <div><p class="label" style="margin-bottom:6px">Descrição</p><p class="desc">${esc(c.descricao)}</p></div>
-        ${c.anexos.length ? `<div><p class="label" style="margin-bottom:10px">Evidências</p><div class="attach">${c.anexos.map((a, i) => `<button class="thumb" type="button" data-preview="${i}"><span class="pv" data-pv="${i}">${ic(a.tipo === 'video' ? 'movie' : 'image')}</span><b>${esc(a.nome)}</b><small>${fmt.dec(a.tamanho)} MB</small></button>`).join('')}</div></div>` : ''}
+        ${c.anexos.length ? `<div><p class="label" style="margin-bottom:10px">Evidências</p><div class="attach">${c.anexos.map((a, i) => `<button class="thumb" type="button" data-preview="${i}"><span class="pv" data-pv="${i}">${ic(a.tipo === 'video' ? 'movie' : 'image')}</span><b>${esc(a.nome)}</b><small>${a.tipo === 'video' ? 'Vídeo' : 'Imagem'}, ${fmt.dec(a.tamanho)} MB</small></button>`).join('')}</div></div>` : ''}
       </div>
     </section>`;
   }
@@ -177,24 +180,24 @@
     render(id) {
       const c = DB.chamado(id);
       if (!c) return null;
-      const cat = DB.cat(c.categoria);
+      const cat = DB.cat(c.categoria) || { nome: c.categoria || 'Geral', setor: SETORES_OP[0] };
       const conflict = c.estado !== 'triagem';
       const last = c.historico.slice().reverse().find(h => h.tipo === 'estado');
       return `${Shared.backLink('#/fila', 'Fila de triagem')}
       <div class="pagehead"><div><h1 class="h1">Atribuir chamado <span class="protocolo">${esc(c.id)}</span></h1>
-        <p class="lede">Escolha a equipe responsável. O setor padrão da categoria já vem selecionado.</p></div></div>
+        <p class="lede">Escolha a equipe e o executor responsável. O setor padrão da categoria já vem selecionado.</p></div></div>
       <div class="grid-main wide-side">
         ${resumo(c)}
         <form class="panel" novalidate data-assign>
           <div class="panel-head"><h2 class="h2">Responsável</h2></div>
           <div class="panel-body stack">
-            ${conflict ? `<div class="banner error" role="alert">${ic('sync_problem')}<div><b>Este chamado já saiu da triagem</b>${esc(DB.user(last.autor)?.nome || '')} alterou a situação em ${fmt.dataHora(last.em)}: ${esc(last.texto)} <a href="#/operacao/${c.id}">Ver detalhes</a></div></div>` : ''}
+            ${conflict ? `<div class="banner error" role="alert">${ic('sync_problem')}<div><b>Este chamado já saiu da triagem</b>${esc(DB.user(last?.autor)?.nome || '')} alterou a situação em ${fmt.dataHora(last.em)}: ${esc(last.texto)} <a href="#/operacao/${c.id}">Ver detalhes</a></div></div>` : ''}
             <div class="field"><label for="equipe">Equipe</label>
               <select class="select" id="equipe" name="equipe" ${conflict ? 'disabled' : ''}>${SETORES_OP.map(s => `<option ${s === cat.setor ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
               <span class="hint">Setor padrão para ${esc(cat.nome.toLowerCase())}: ${esc(cat.setor)}.</span></div>
-            <div class="field"><label for="executor">Executor <span class="opt">(opcional)</span></label>
+            <div class="field"><label for="executor">Executor</label>
               <select class="select" id="executor" name="executor" ${conflict ? 'disabled' : ''}></select>
-              <span class="hint">Sem executor definido, qualquer pessoa da equipe pode iniciar o atendimento.</span></div>
+              <span class="hint">O executor escolhido visualizará este chamado em suas demandas.</span></div>
             <div class="field"><label for="obs">Observação interna <span class="opt">(opcional)</span></label>
               <textarea class="textarea" id="obs" name="obs" style="min-height:90px" ${conflict ? 'disabled' : ''} placeholder="Ex.: verificar também o quadro de energia do andar"></textarea>
               <span class="hint">${ic('visibility_off')} Não aparece para o solicitante.</span></div>
@@ -211,26 +214,39 @@
       Shared.bindCommon(root, c);
       const eq = $(root, '#equipe'), ex = $(root, '#executor');
       const fillEx = () => {
-        const list = DB.s.usuarios.filter(u => u.perfis.includes('executor') && u.acessoAtivo && (!u.setor || u.setor === eq.value));
-        ex.innerHTML = `<option value="">Toda a equipe</option>` + list.map(u => `<option value="${u.id}">${esc(u.nome)}</option>`).join('');
+        const ativos = DB.s.usuarios.filter(u => u.perfis.includes('executor') && u.acessoAtivo);
+        const doSetor = ativos.filter(u => !u.setor || u.setor === eq.value);
+        const outros = ativos.filter(u => u.setor && u.setor !== eq.value);
+        const lista = doSetor.length ? doSetor : ativos;
+        ex.innerHTML = (lista.length > 1 ? `<option value="">Selecione o executor</option>` : (!lista.length ? `<option value="">Nenhum executor ativo cadastrado</option>` : ''))
+          + doSetor.map(u => `<option value="${u.id}">${esc(u.nome)}${u.setor ? '' : ' (geral)'}</option>`).join('')
+          + (doSetor.length === 0 && outros.length ? outros.map(u => `<option value="${u.id}">${esc(u.nome)} (${esc(u.setor)})</option>`).join('') : '');
+        if (lista.length === 1) ex.value = lista[0].id;
+        fieldError(ex, '');
       };
       fillEx(); eq.addEventListener('change', fillEx);
+      ex.addEventListener('change', () => fieldError(ex, ''));
       $(root, '[data-assign]').addEventListener('submit', async e => {
         e.preventDefault();
         if (c.estado !== 'triagem') { toast('Este chamado já foi atribuído por outra pessoa.', 'err'); return App.render(); }
-        const exN = ex.value ? DB.user(ex.value).nome : '';
+        if (!ex.value) {
+          fieldError(ex, 'Escolha o executor responsável.');
+          ex.focus();
+          return;
+        }
+        const exN = DB.user(ex.value)?.nome || 'Executor';
         const ok = await dialog({
           title: 'Confirmar atribuição',
-          body: `<p>O chamado <b class="protocolo">${esc(c.id)}</b> vai para <b>${esc(eq.value)}</b>${exN ? `, com ${esc(exN)} como responsável` : ''}. A atribuição fica registrada no histórico.</p>`,
+          body: `<p>O chamado <b class="protocolo">${esc(c.id)}</b> vai para <b>${esc(eq.value)}</b>, com ${esc(exN)} como responsável. A atribuição fica registrada no histórico.</p>`,
           confirm: 'Atribuir chamado'
         });
         if (!ok) return;
         c.estado = 'atribuido'; c.equipe = eq.value; c.executor = ex.value;
-        c.historico.push({ em: now(), autor: me().id, tipo: 'estado', texto: `Atribuído à equipe ${eq.value}${exN ? ` (${exN})` : ''}.`, publico: true });
+        c.historico.push({ em: now(), autor: me().id, tipo: 'estado', texto: `Atribuído à equipe ${eq.value} (${exN}).`, publico: true });
         const obs = $(root, '#obs').value.trim();
         if (obs) c.historico.push({ em: now(), autor: me().id, tipo: 'comentario', texto: obs, publico: false });
         DB.save();
-        toast(`Chamado ${c.id} atribuído a ${eq.value}.`);
+        toast(`Chamado ${c.id} atribuído a ${exN}.`);
         location.hash = '#/fila';
       });
     }
@@ -238,7 +254,9 @@
 
   /* Painel lateral de detalhes operacionais */
   function sideDetails(c, extra) {
-    const cat = DB.cat(c.categoria), autor = DB.user(c.autor), ex = c.executor && DB.user(c.executor);
+    const cat = DB.cat(c.categoria) || { nome: 'Geral' };
+    const autor = DB.user(c.autor) || { nome: 'Solicitante', ident: '—', tipo: 'Usuário' };
+    const ex = c.executor && DB.user(c.executor);
     return `<section class="panel panel-pad"><h2 class="h3" style="margin-bottom:14px">Detalhes</h2>
       <dl class="kv">
         <div><dt>Solicitante</dt><dd>${esc(autor.nome)}<span class="muted small" style="display:block;font-weight:400">${esc(autor.ident)}, ${esc(autor.tipo.toLowerCase())}</span></dd></div>
@@ -261,11 +279,11 @@
       if (!c) return null;
       const u = me();
       const gestor = DB.can('gestor');
-      const responsavel = c.executor === u.id || (c.equipe && c.equipe === u.setor);
+      const ehExecutor = DB.can('executor') && (c.executor === u.id || (!c.executor && c.equipe && c.equipe === u.setor));
       const acts = [];
       if (gestor && c.estado === 'triagem') acts.push(`<a class="btn btn-primary btn-block" href="#/fila/${c.id}/atribuir">${ic('assignment_ind')}Atribuir chamado</a>`);
-      if ((responsavel || gestor) && ['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado)) acts.push(`<a class="btn ${acts.length ? 'btn-secondary' : 'btn-primary'} btn-block" href="#/atendimento/${c.id}">${ic('construction')}Registrar atendimento</a>`);
-      const back = gestor ? ['Fila de triagem', '#/fila'] : responsavel ? ['Demandas', '#/demandas'] : ['Fila de triagem', '#/fila'];
+      if (ehExecutor && ['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado)) acts.push(`<a class="btn ${acts.length ? 'btn-secondary' : 'btn-primary'} btn-block" href="#/atendimento/${c.id}">${ic('construction')}Registrar atendimento</a>`);
+      const back = gestor ? ['Fila de triagem', '#/fila'] : ehExecutor ? ['Demandas', '#/demandas'] : ['Fila de triagem', '#/fila'];
       return `${Shared.backLink(back[1], back[0])}
         ${Shared.ticketHead(c)}
         ${Shared.trailPanel(c)}
@@ -299,7 +317,7 @@
       const u = me();
       const all = Shared.minhasDemandas(u);
       return `<div class="pagehead"><div><h1 class="h1">Demandas de atendimento</h1>
-        <p class="lede">Chamados atribuídos a você ou à equipe de ${esc(u.setor.toLowerCase())}.</p></div></div>
+        <p class="lede">${u.setor ? `Chamados atribuídos a você ou à equipe de ${esc(u.setor.toLowerCase())}.` : 'Chamados atribuídos a você ou à sua equipe.'}</p></div></div>
       <section class="panel">
         <div class="toolbar">
           <div class="field" style="flex:0 1 auto"><span class="label" style="font-size:12.5px;color:var(--ink-2)" id="dg">Situação</span>
@@ -343,10 +361,11 @@
       const c = DB.chamado(id);
       if (!c) return null;
       const u = me();
-      const responsavel = c.executor === u.id || (c.equipe && c.equipe === u.setor) || DB.can('gestor');
+      const responsavel = DB.can('executor') && (c.executor === u.id || (!c.executor && c.equipe && c.equipe === u.setor));
+      const podeComentar = responsavel || DB.can('gestor');
       let acts = '';
       if (!responsavel) {
-        acts = `<section class="aside-note">${ic('lock')} Este chamado está com outra equipe. Você pode consultar, mas não registrar atendimento.</section>`;
+        acts = `<section class="aside-note">${ic('lock')} ${DB.can('gestor') ? 'Somente o executor atribuído pode iniciar, resolver ou reencaminhar o atendimento.' : 'Este chamado está com outra equipe ou executor. Você pode consultar, mas não registrar atendimento.'}</section>`;
       } else if (['atribuido', 'reencaminhado'].includes(c.estado)) {
         acts = `<section class="panel panel-pad stack-sm"><h2 class="h3">Próximo passo</h2>
           <p class="small muted">Inicie quando a equipe começar a trabalhar no local. O solicitante deixa de poder cancelar.</p>
@@ -370,7 +389,7 @@
         ${Shared.trailPanel(c)}
         ${Shared.mobileBar(prox)}
         <div class="grid-main">
-          <div class="stack">${Shared.descPanel(c)}${Shared.evidPanel(c, { canAdd: canEdit })}${Shared.historyPanel(c, { internal: true, form: responsavel })}</div>
+          <div class="stack">${Shared.descPanel(c)}${Shared.evidPanel(c, { canAdd: canEdit })}${Shared.historyPanel(c, { internal: true, form: podeComentar })}</div>
           <aside class="stack">${acts}${sideDetails(c, `<div><dt>Prioridade</dt><dd>${prio(c.prioridade)}</dd></div>`)}</aside>
         </div>`;
     },

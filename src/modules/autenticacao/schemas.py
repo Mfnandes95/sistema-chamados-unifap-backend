@@ -60,6 +60,12 @@ class RedefinirSenhaAdminRequest(_Entrada):
     deve_redefinir_senha: bool = True
 
 
+class AtualizarUsuarioRequest(_Entrada):
+    perfil: Perfil | None = None
+    setor: str | None = Field(default=None, max_length=64)
+    vinculo_ativo: bool | None = None
+
+
 class AlterarPropriaSenhaRequest(_Entrada):
     senha_atual: str = Field(min_length=8, max_length=128)
     nova_senha: str = Field(min_length=10, max_length=128)
