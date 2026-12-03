@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Request, Response, status
 
 from src.core.container import ContainerDep
-from src.core.exceptions import NaoAutenticado, log_seguranca
+from src.core.exceptions import NaoAutenticado, ValidacaoDominio, log_seguranca
 from src.core.security import criar_token
 from src.modules.autenticacao.dependencies import (
     Admin,
@@ -11,6 +11,7 @@ from src.modules.autenticacao.dependencies import (
 )
 from src.modules.autenticacao.schemas import (
     AlterarPropriaSenhaRequest,
+    AtualizarUsuarioRequest,
     ConfirmarRedefinicaoSenhaRequest,
     CriarUsuarioRequest,
     EsqueciSenhaRequest,
@@ -139,6 +140,26 @@ def criar_usuario(
 @router.get("/api/v1/usuarios", response_model=list[UsuarioAutenticado])
 def listar_usuarios(_: Admin, container: ContainerDep) -> list[UsuarioAutenticado]:
     return list(container.autenticador.listar_usuarios())
+
+
+@router.patch("/api/v1/usuarios/{usuario_id}", response_model=UsuarioAutenticado)
+def atualizar_usuario(
+    usuario_id: str,
+    dados: AtualizarUsuarioRequest,
+    admin: Admin,
+    container: ContainerDep,
+) -> UsuarioAutenticado:
+    if usuario_id == admin.id:
+        if dados.perfil is not None and dados.perfil is not admin.perfil:
+            raise ValidacaoDominio("Você não pode alterar o próprio perfil de administrador.")
+        if dados.vinculo_ativo is False:
+            raise ValidacaoDominio("Você não pode desativar o próprio acesso.")
+    atualizado = container.autenticador.atualizar_usuario(usuario_id, dados)
+    log_seguranca.info(
+        "USUARIO_ATUALIZADO admin=%s alvo=%s perfil=%s ativo=%s",
+        admin.id, usuario_id, atualizado.perfil.value, atualizado.vinculo_ativo,
+    )
+    return atualizado
 
 
 @router.post(

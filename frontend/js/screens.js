@@ -10,7 +10,7 @@
   /* ---------- Blocos compartilhados entre os detalhes ---------- */
   const Shared = {
     ticketHead(c, { showCopy = true } = {}) {
-      const cat = DB.cat(c.categoria);
+      const cat = DB.cat(c.categoria) || { icon: 'help', nome: 'Geral' };
       return `<div class="ticket-head">
         <div>
           <div class="pnum">${ic(cat.icon)}<span>${esc(cat.nome)}</span></div>
@@ -98,11 +98,23 @@
           if (a.tipo === 'video' || !a.apiId) return;
           const slot = root.querySelector(`[data-pv="${i}"]`);
           if (!slot) return;
+          const cached = window.UnifapMediaCache[`${protoApi}:${a.apiId}`];
+          if (cached) {
+            slot.innerHTML = `<img src="${cached}" alt="${esc(a.nome)}">`;
+            return;
+          }
+          slot.classList.add('loading');
           carregarMidia(protoApi, a).then(url => {
-            if (!url || !slot.isConnected) return;
-            slot.style.overflow = 'hidden';
-            slot.innerHTML = `<img src="${url}" alt="${esc(a.nome)}" style="width:100%;height:100%;object-fit:cover;border-radius:6px;display:block">`;
-          }).catch(() => {});
+            if (!slot.isConnected) return;
+            slot.classList.remove('loading');
+            if (!url) {
+              slot.innerHTML = ic('broken_image');
+              return;
+            }
+            slot.innerHTML = `<img src="${url}" alt="${esc(a.nome)}">`;
+          }).catch(() => {
+            if (slot.isConnected) { slot.classList.remove('loading'); slot.innerHTML = ic('broken_image'); }
+          });
         });
       }
       root.addEventListener('click', async e => {
@@ -120,22 +132,28 @@
         }
         const pv = e.target.closest('[data-preview]');
         if (pv && c) {
-          const a = c.anexos[+pv.dataset.preview];
-          const protoApi = (window.UnifapApi && UnifapApi.protocolos && UnifapApi.protocolos[c.id]) || c.id;
-          const url = await carregarMidia(protoApi, a);
-          let mediaHtml;
-          if (url) {
-            mediaHtml = a.tipo === 'video'
-              ? `<video controls style="width:100%;max-height:420px;border-radius:8px;background:#000" src="${url}"></video>`
-              : `<img src="${url}" alt="${esc(a.nome)}" style="width:100%;max-height:420px;object-fit:contain;border-radius:8px;background:var(--surface-2)">`;
-          } else {
-            mediaHtml = `<div class="dlg-preview" style="flex-direction:column;gap:8px;padding:24px;text-align:center">${ic(a.tipo === 'video' ? 'movie' : 'broken_image')}<span class="muted small">Arquivo indisponível no servidor. Anexe novamente se necessário.</span></div>`;
+          if (pv.dataset.busy) return;
+          pv.dataset.busy = '1';
+          try {
+            const a = c.anexos[+pv.dataset.preview];
+            const protoApi = (window.UnifapApi && UnifapApi.protocolos && UnifapApi.protocolos[c.id]) || c.id;
+            const url = await carregarMidia(protoApi, a);
+            let mediaHtml;
+            if (url) {
+              mediaHtml = a.tipo === 'video'
+                ? `<video controls style="width:100%;max-height:420px;border-radius:8px;background:#000" src="${url}"></video>`
+                : `<img src="${url}" alt="${esc(a.nome)}" style="width:100%;max-height:420px;object-fit:contain;border-radius:8px;background:var(--sunken)">`;
+            } else {
+              mediaHtml = `<div class="dlg-preview" style="flex-direction:column;gap:8px;padding:24px;text-align:center">${ic(a.tipo === 'video' ? 'movie' : 'broken_image')}<span class="muted small">Arquivo indisponível no servidor. Anexe novamente se necessário.</span></div>`;
+            }
+            await dialog({
+              title: esc(a.nome),
+              body: `${mediaHtml}<p class="small" style="margin-top:10px">${a.tipo === 'video' ? 'Vídeo' : 'Imagem'}, ${fmt.dec(a.tamanho)} MB.</p>`,
+              confirm: '', cancel: 'Fechar'
+            });
+          } finally {
+            delete pv.dataset.busy;
           }
-          await dialog({
-            title: esc(a.nome),
-            body: `${mediaHtml}<p class="small" style="margin-top:10px">${a.tipo === 'video' ? 'Vídeo' : 'Imagem'}, ${fmt.dec(a.tamanho)} MB.</p>`,
-            confirm: '', cancel: 'Fechar'
-          });
         }
       });
       const cf = $(root, '[data-comment]');
@@ -377,7 +395,7 @@
             return '';
           };
 
-          const finalizarEntrada = (uApi, tok) => {
+          const finalizarEntrada = async (uApi, tok) => {
             try { sessionStorage.setItem('unifap-api-jwt', tok); } catch (err) { /* ok */ }
             const mapaPerfis = {
               ADMIN: ['admin', 'gestor', 'solicitante'],
@@ -397,8 +415,14 @@
             } else {
               uLocal.id = uApi.id; uLocal.nome = uApi.nome; uLocal.email = uApi.email;
               uLocal.vinculoAtivo = uApi.vinculo_ativo; uLocal.perfis = perfisFront;
+              uLocal.setor = uApi.setor || '';
             }
-            DB.s.sessao = uLocal.id; DB.save();
+            DB.s.chamados = [];
+            DB.s.sessao = uLocal.id;
+            DB.save();
+            if (window.UnifapApi && typeof UnifapApi.aguardarInicio === 'function') {
+              await UnifapApi.aguardarInicio(uLocal.id).catch(() => {});
+            }
             location.hash = '#/painel';
           };
 
@@ -454,10 +478,10 @@
               }
               const novoTok = rAlt.headers.get('X-New-Access-Token') || tok;
               toast('Nova senha definida com sucesso.');
-              return finalizarEntrada(uApi, novoTok);
+              return await finalizarEntrada(uApi, novoTok);
             }
           }
-          finalizarEntrada(uApi, tok);
+          await finalizarEntrada(uApi, tok);
         } catch (err) {
           btn.disabled = false; btn.textContent = 'Entrar';
           banner('error', 'Serviço de autenticação indisponível', 'Não foi possível verificar suas credenciais agora. Tente de novo em alguns minutos.');
@@ -626,6 +650,13 @@
     mount(root) {
       const form = $(root, '[data-form]');
       const files = [];
+      if (window.UnifapApi && typeof UnifapApi.garantirCatalogo === 'function') {
+        UnifapApi.garantirCatalogo(false).then(mudou => {
+          if (mudou && root.isConnected && !form.querySelector('#campus')?.value && !form.categoria?.value && !form.querySelector('#descricao')?.value) {
+            App.render();
+          }
+        }).catch(() => {});
+      }
       const sel = id => $(root, '#' + id);
       const fill = (el, items, ph) => {
         el.innerHTML = `<option value="">${ph}</option>` + items.map(i => `<option value="${i.id}">${esc(i.nome)}</option>`).join('');
@@ -851,7 +882,7 @@
     render(id) {
       const c = DB.chamado(id);
       if (!c || c.autor !== me().id) return null;
-      const cat = DB.cat(c.categoria);
+      const cat = DB.cat(c.categoria) || { nome: c.categoria || 'Geral' };
       return `<div class="confirm">
         <span class="seal">${ic('check')}</span>
         <h1 class="display" style="font-size:clamp(32px,4.4vw,44px)">Chamado registrado</h1>
@@ -938,7 +969,7 @@
     render(id) {
       const c = DB.chamado(id);
       if (!c || c.autor !== me().id) return null;
-      const cat = DB.cat(c.categoria);
+      const cat = DB.cat(c.categoria) || { nome: c.categoria || 'Geral' };
       let action = '';
       if (c.estado === 'triagem' || c.estado === 'atribuido' || c.estado === 'reencaminhado') {
         action = `<section class="panel panel-pad stack-sm"><h2 class="h3">Cancelar chamado</h2>
@@ -994,7 +1025,7 @@
       const c = DB.chamado(id);
       const rerender = () => App.render();
       Shared.bindCommon(root, c, rerender);
-      const now = () => new Date(DB.HOJE.toISOString().slice(0, 11) + new Date().toTimeString().slice(0, 8)).toISOString();
+      const now = () => new Date().toISOString();
       $(root, '[data-cancel]')?.addEventListener('click', async () => {
         const needs = c.estado !== 'triagem';
         const fd = await dialog({
@@ -1045,7 +1076,7 @@
             validate: (f, form) => { const ta = form.querySelector('#obs'); const m = f.get('obs').trim().length < 10 ? 'Descreva o que continua acontecendo.' : ''; fieldError(ta, m); return m; }
           });
           if (!fd) return;
-          c.estado = 'atendimento';
+          c.estado = 'reencaminhado';
           c.historico.push({ em: now(), autor: c.autor, tipo: 'estado', texto: 'Solicitante informou que o problema continua: ' + fd.get('obs').trim(), publico: true });
           DB.save(); toast('Chamado devolvido à equipe.'); rerender();
         });

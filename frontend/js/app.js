@@ -37,7 +37,7 @@
   function roleLine(u) {
     const order = ['admin', 'gestor', 'executor', 'reitoria', 'solicitante'];
     const main = order.find(p => u.perfis.includes(p));
-    const map = { admin: 'Administração do sistema', gestor: 'Gestão e triagem', executor: 'Equipe de ' + (u.setor || '').toLowerCase(), reitoria: 'Reitoria', solicitante: u.tipo };
+    const map = { admin: 'Administração do sistema', gestor: 'Gestão e triagem', executor: u.setor ? 'Equipe de ' + u.setor.toLowerCase() : 'Equipe técnica', reitoria: 'Reitoria', solicitante: u.tipo };
     return map[main];
   }
 
@@ -237,6 +237,13 @@
         fetch('/api/v1/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + tok } }).catch(() => {});
         try { sessionStorage.removeItem('unifap-api-jwt'); } catch (err) { /* ok */ }
       }
+      try { sessionStorage.removeItem('unifap-api-protocolos'); } catch (err) { /* ok */ }
+      if (window.UnifapMediaCache) {
+        Object.values(window.UnifapMediaCache).forEach(u => { try { URL.revokeObjectURL(u); } catch (e) { /* ok */ } });
+        window.UnifapMediaCache = {};
+      }
+      DB.s.chamados = [];
+      DB.s.usuarios = [];
       DB.s.sessao = null; DB.save();
       location.hash = '#/login';
       return;

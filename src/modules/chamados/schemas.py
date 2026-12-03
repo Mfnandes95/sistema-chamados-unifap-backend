@@ -107,6 +107,8 @@ class ChamadoResumoResponse(BaseModel):
 class ChamadoResponse(ChamadoResumoResponse):
     descricao: str
     solicitante_id: str
+    solicitante_nome: str | None = None
+    executor_nome: str | None = None
     equipamento: str | None
     impacta_aulas: bool
     pessoas_afetadas: int
@@ -118,7 +120,14 @@ class ChamadoResponse(ChamadoResumoResponse):
     avaliacao: AvaliacaoResponse | None
 
     @classmethod
-    def de_entidade(cls, chamado: Chamado, perfil: Perfil) -> "ChamadoResponse":
+    def de_entidade(
+        cls,
+        chamado: Chamado,
+        perfil: Perfil,
+        *,
+        solicitante_nome: str | None = None,
+        executor_nome: str | None = None,
+    ) -> "ChamadoResponse":
         """Solicitantes nunca recebem comentários internos da equipe técnica."""
         comentarios = [
             ComentarioResponse.model_validate(c) for c in chamado.comentarios
@@ -130,6 +139,8 @@ class ChamadoResponse(ChamadoResumoResponse):
             categoria_id=chamado.categoria_id, executor_id=chamado.executor_id,
             criado_em=chamado.criado_em, atualizado_em=chamado.atualizado_em,
             descricao=chamado.descricao, solicitante_id=chamado.solicitante_id,
+            solicitante_nome=solicitante_nome,
+            executor_nome=None if perfil is Perfil.SOLICITANTE else executor_nome,
             equipamento=chamado.equipamento, impacta_aulas=chamado.impacta_aulas,
             pessoas_afetadas=chamado.pessoas_afetadas, reaberturas=chamado.reaberturas,
             resolvido_em=chamado.resolvido_em, fechado_em=chamado.fechado_em,

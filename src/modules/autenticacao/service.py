@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from src.core.exceptions import (
     ConflitoConcorrencia,
@@ -21,7 +22,12 @@ from src.core.exceptions import (
     ValidacaoDominio,
 )
 from src.core.security import HASH_ISCA, gerar_hash_senha, validar_forca_senha, verificar_senha
-from src.modules.autenticacao.schemas import CriarUsuarioRequest, Perfil, UsuarioAutenticado
+from src.modules.autenticacao.schemas import (
+    AtualizarUsuarioRequest,
+    CriarUsuarioRequest,
+    Perfil,
+    UsuarioAutenticado,
+)
 
 SENHA_PADRAO_SEED = "Unifap@2026"
 Relogio = Callable[[], datetime]
@@ -123,6 +129,28 @@ class InMemoryAuthAdapter:
             self._por_matricula[usuario.matricula] = reg
             self._por_id[usuario.id] = reg
             return usuario
+
+    def atualizar_usuario(
+        self, usuario_id: str, dados: AtualizarUsuarioRequest
+    ) -> UsuarioAutenticado:
+        with self._lock:
+            reg = self._por_id.get(usuario_id)
+            if reg is None:
+                raise RecursoNaoEncontrado("Usuário não encontrado.")
+            updates: dict[str, Any] = {}
+            if dados.perfil is not None:
+                updates["perfil"] = dados.perfil
+            if "setor" in dados.model_fields_set:
+                updates["setor"] = dados.setor or None
+            if dados.vinculo_ativo is not None:
+                updates["vinculo_ativo"] = dados.vinculo_ativo
+            if dados.perfil is not None or dados.vinculo_ativo is False:
+                updates["sessao_versao"] = reg.usuario.sessao_versao + 1
+            atualizado = reg.usuario.model_copy(update=updates)
+            novo = _RegistroUsuario(atualizado, reg.hash_senha)
+            self._por_id[usuario_id] = novo
+            self._por_matricula[atualizado.matricula] = novo
+            return atualizado
 
     def redefinir_senha(
         self, usuario_id: str, nova_senha: str, *, deve_redefinir_senha: bool = False
