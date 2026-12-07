@@ -108,8 +108,11 @@ class ChamadoResponse(ChamadoResumoResponse):
     fechado_em: datetime | None
     solucao_aplicada: str | None = None
     motivo_cancelamento: str | None = None
+    setor_id: str | None = None
     atribuido_por_id: str | None = None
     atribuido_em: datetime | None = None
+    orientacao_interna: str | None = None
+    data_limite: datetime | None = None
     comentarios: list[ComentarioResponse]
     evidencias: list[EvidenciaResponse]
     avaliacao: AvaliacaoResponse | None
@@ -143,8 +146,11 @@ class ChamadoResponse(ChamadoResumoResponse):
             resolvido_em=chamado.resolvido_em, fechado_em=chamado.fechado_em,
             solucao_aplicada=chamado.solucao_aplicada,
             motivo_cancelamento=chamado.motivo_cancelamento,
+            setor_id=chamado.setor_id,
             atribuido_por_id=None if ocultar else chamado.atribuido_por_id,
             atribuido_em=None if ocultar else chamado.atribuido_em,
+            orientacao_interna=None if ocultar else chamado.orientacao_interna,
+            data_limite=chamado.data_limite,
             comentarios=comentarios,
             evidencias=[EvidenciaResponse.model_validate(e) for e in chamado.evidencias],
             avaliacao=(AvaliacaoResponse.model_validate(chamado.avaliacao)

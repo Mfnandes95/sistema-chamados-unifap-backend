@@ -51,7 +51,7 @@ def _escapar_pdf(texto: str) -> str:
 
 def exportar_pdf(r: RelatorioHistoricoDTO) -> bytes:
     linhas = [
-        "Relatorio de Chamados - UNIFAP",
+        "SIGAC - Relatorio de Chamados",
         f"Gerado em: {r.gerado_em:%d/%m/%Y %H:%M} UTC",
         f"Total de chamados: {r.total_chamados}",
         f"TMR geral (h): {r.tmr_geral_horas if r.tmr_geral_horas is not None else '-'}",
