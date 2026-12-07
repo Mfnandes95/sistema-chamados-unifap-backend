@@ -6,16 +6,42 @@ from src.modules.autenticacao.schemas import Perfil
 
 
 class StatusChamado(StrEnum):
+    """Estados do chamado.
+
+    Os 7 estados oficiais do banco (enum Postgres) e seu nome na API:
+
+    ============== ======================
+    API            Banco (oficial)
+    ============== ======================
+    ABERTO         aguardando_triagem
+    ATRIBUIDO      atribuido
+    EM_ATENDIMENTO em_atendimento
+    REENCAMINHADO  reencaminhado
+    RESOLVIDO      resolvido
+    FECHADO        concluido
+    CANCELADO      cancelado
+    ============== ======================
+
+    REABERTO (banco: ``reaberto``) é um estado **extra** (decisão D1), fora dos 7 oficiais.
+    """
+
     ABERTO = "ABERTO"
     ATRIBUIDO = "ATRIBUIDO"
     EM_ATENDIMENTO = "EM_ATENDIMENTO"
+    REENCAMINHADO = "REENCAMINHADO"
     RESOLVIDO = "RESOLVIDO"
-    REABERTO = "REABERTO"
     FECHADO = "FECHADO"
     CANCELADO = "CANCELADO"
+    REABERTO = "REABERTO"
+    """Extra (D1): reabertura pelo solicitante após RESOLVIDO."""
+
+
+ESTADOS_EXTRAS: frozenset[StatusChamado] = frozenset({StatusChamado.REABERTO})
 
 
 class Prioridade(StrEnum):
+    """Prioridades oficiais: BAIXA, MEDIA, ALTA. CRITICA é extra (D1/D1a): só manual, pelo gestor."""
+
     BAIXA = "BAIXA"
     MEDIA = "MEDIA"
     ALTA = "ALTA"
@@ -69,12 +95,20 @@ class RegistroAuditoria:
     detalhe: str | None
     registrado_em: datetime
     visivel_solicitante: bool = True
+    ator_perfil: Perfil | None = None
+    """Papel do ator no momento do evento (`chamado_historico.papel_no_momento`).
+    None = ação automática do sistema."""
 
 
 @dataclass(slots=True)
 class Chamado:
+    """Espelha a tabela `chamados` (sem `titulo` e sem coluna de versão, que não existem no banco).
+
+    A concorrência otimista usa `atualizado_em`: uma gravação só é aceita se o
+    `atualizado_em` persistido for igual ao lido pelo chamador.
+    """
+
     protocolo: str
-    titulo: str
     descricao: str
     solicitante_id: str
     local_id: str
@@ -84,14 +118,16 @@ class Chamado:
     criado_em: datetime
     atualizado_em: datetime
     impacta_aulas: bool = False
-    pessoas_afetadas: int = 0
+    """`chamados.impede_atividade_letiva` (define ALTA x MEDIA na abertura)."""
     status: StatusChamado = StatusChamado.ABERTO
     executor_id: str | None = None
+    atribuido_por_id: str | None = None
+    atribuido_em: datetime | None = None
+    solucao_aplicada: str | None = None
+    motivo_cancelamento: str | None = None
     comentarios: list[Comentario] = field(default_factory=list)
     evidencias: list[Evidencia] = field(default_factory=list)
     avaliacao: Avaliacao | None = None
     resolvido_em: datetime | None = None
     fechado_em: datetime | None = None
     reaberturas: int = 0
-    versao: int = 0
-    """Controle de concorrência otimista (V05). 0 = ainda não persistido."""

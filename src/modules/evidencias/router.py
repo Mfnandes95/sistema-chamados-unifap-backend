@@ -12,6 +12,26 @@ from src.modules.evidencias.interfaces import EvidenciaDTO, ImportarDriveRequest
 router = APIRouter(prefix="/api/v1/chamados", tags=["evidências"])
 
 ProtocoloPath = Annotated[str, Path(pattern=PROTOCOLO_REGEX)]
+EvidenciaIdPath = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{2,64}$")]
+_MIMES_INLINE_SEGUROS = frozenset({"image/jpeg", "image/png", "image/webp", "video/mp4"})
+
+
+def _cabecalho_disposicao(nome_arquivo: str, content_type: str) -> tuple[str, str]:
+    """Garante MIME seguro para exibição inline e escapa Content-Disposition contra header injection."""
+    inline_seguro = content_type in _MIMES_INLINE_SEGUROS
+    mime_final = content_type if inline_seguro else "application/octet-stream"
+    disposicao = "inline" if inline_seguro else "attachment"
+    nome_ascii = (
+        "".join(
+            "_" if ch in {'"', "\\", ";"} else ch
+            for ch in nome_arquivo
+            if 32 <= ord(ch) <= 126
+        ).strip()
+        or "evidencia"
+    )
+    nome_limpo = "".join(ch for ch in nome_arquivo if ord(ch) >= 32 and ord(ch) != 127) or "evidencia"
+    nome_utf8 = quote(nome_limpo, safe="")
+    return mime_final, f'{disposicao}; filename="{nome_ascii}"; filename*=UTF-8\'\'{nome_utf8}'
 
 
 @router.post("/{protocolo}/evidencias", response_model=EvidenciaDTO,
@@ -42,26 +62,21 @@ async def importar_google_drive(
 @router.get("/{protocolo}/evidencias/{evidencia_id}", response_model=None)
 def baixar_evidencia(
     protocolo: ProtocoloPath,
-    evidencia_id: str,
+    evidencia_id: EvidenciaIdPath,
     ator: UsuarioAtual,
     c: ContainerDep,
 ) -> Response:
     arq = c.evidencias.obter_arquivo(protocolo, evidencia_id, ator)
+    mime_final, content_disp = _cabecalho_disposicao(arq.nome_arquivo, arq.content_type)
     if arq.conteudo is not None:
-        nome_ascii = arq.nome_arquivo.replace('"', "").replace("\\", "").replace(";", "_")
-        nome_utf8 = quote(arq.nome_arquivo, safe="")
         return Response(
             content=arq.conteudo,
-            media_type=arq.content_type,
-            headers={
-                "Content-Disposition": (
-                    f'inline; filename="{nome_ascii}"; filename*=UTF-8\'\'{nome_utf8}'
-                )
-            },
+            media_type=mime_final,
+            headers={"Content-Disposition": content_disp},
         )
     assert arq.caminho is not None
     return FileResponse(
         path=arq.caminho,
-        media_type=arq.content_type,
-        filename=arq.nome_arquivo,
+        media_type=mime_final,
+        headers={"Content-Disposition": content_disp},
     )

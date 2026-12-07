@@ -8,7 +8,7 @@
 import secrets
 import threading
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -193,6 +193,8 @@ class InMemoryAuthAdapter:
         validar_forca_senha(nova_senha, matricula=reg.usuario.matricula, nome=reg.usuario.nome)
         self.redefinir_senha(usuario_id, nova_senha, deve_redefinir_senha=False)
 
+    _LIMITE_TOKENS_RECUPERACAO = 10_000
+
     def solicitar_recuperacao_senha(self, email: str) -> str | None:
         email_norm = email.lower()
         agora = self._relogio()
@@ -205,6 +207,12 @@ class InMemoryAuthAdapter:
             )
             if alvo is None or not alvo.vinculo_ativo:
                 return None
+            # Garante 1 token ativo por usuário e teto de memória sob flood
+            for k in [k for k, v in self._tokens_recuperacao.items() if v.usuario_id == alvo.id]:
+                del self._tokens_recuperacao[k]
+            while len(self._tokens_recuperacao) >= self._LIMITE_TOKENS_RECUPERACAO:
+                mais_antigo = next(iter(self._tokens_recuperacao))
+                del self._tokens_recuperacao[mais_antigo]
             token = secrets.token_urlsafe(32)
             self._tokens_recuperacao[token] = _TokenRecuperacao(
                 alvo.id, agora + timedelta(minutes=15)
@@ -224,14 +232,15 @@ class InMemoryAuthAdapter:
 
 
 class InMemoryLimitadorTentativas:
-    """Janela deslizante thread-safe. Substituível por Redis mantendo o Protocol."""
+    """Janela deslizante thread-safe com teto O(1). Substituível por Redis mantendo o Protocol."""
 
     _LIMITE_CHAVES = 100_000
+    _MAX_EVENTOS_CHAVE = 1024
 
     def __init__(self, janela: timedelta, relogio: Relogio = _agora) -> None:
         self._janela = janela
         self._relogio = relogio
-        self._falhas: dict[str, deque[datetime]] = {}
+        self._falhas: OrderedDict[str, deque[datetime]] = OrderedDict()
         self._lock = threading.Lock()
 
     def _expurgar(self, chave: str, agora: datetime) -> deque[datetime] | None:
@@ -249,18 +258,32 @@ class InMemoryLimitadorTentativas:
         agora = self._relogio()
         with self._lock:
             falhas = self._expurgar(chave, agora)
-            if falhas is not None and len(falhas) >= maximo:
-                restante = falhas[0] + self._janela - agora
-                raise MuitasTentativas("Muitas tentativas de login. Tente novamente mais tarde.",
-                                       int(restante.total_seconds()) + 1)
+            if falhas is not None:
+                self._falhas.move_to_end(chave)
+                if len(falhas) >= maximo:
+                    restante = falhas[0] + self._janela - agora
+                    raise MuitasTentativas(
+                        "Muitas tentativas de login. Tente novamente mais tarde.",
+                        int(restante.total_seconds()) + 1,
+                    )
 
     def registrar_falha(self, chave: str) -> None:
         agora = self._relogio()
         with self._lock:
-            if len(self._falhas) >= self._LIMITE_CHAVES:  # evita crescimento ilimitado
-                for k in list(self._falhas):
-                    self._expurgar(k, agora)
-            self._falhas.setdefault(chave, deque()).append(agora)
+            falhas = self._expurgar(chave, agora)
+            if falhas is None:
+                # Limpa primeiro entradas expiradas na cabeça e depois aplica despejo O(1).
+                for _ in range(min(16, len(self._falhas))):
+                    k_antiga = next(iter(self._falhas))
+                    if self._expurgar(k_antiga, agora) is not None:
+                        break
+                while len(self._falhas) >= self._LIMITE_CHAVES:
+                    self._falhas.popitem(last=False)
+                falhas = deque(maxlen=self._MAX_EVENTOS_CHAVE)
+                self._falhas[chave] = falhas
+            else:
+                self._falhas.move_to_end(chave)
+            falhas.append(agora)
 
     def limpar(self, chave: str) -> None:
         with self._lock:

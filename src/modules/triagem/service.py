@@ -1,4 +1,4 @@
-"""D04 / RN04 / C02: separação estrita entre Atribuição (Gestor) e Reencaminhamento (Executor)."""
+"""D04 / RN04 / D2: Atribuição, reencaminhamento e ajuste de prioridade restritos ao Gestor."""
 
 from src.core.exceptions import AcessoNegado, ValidacaoDominio
 from src.modules.autenticacao.interfaces import IAutenticadorInstitucional
@@ -6,7 +6,12 @@ from src.modules.autenticacao.schemas import Perfil, UsuarioAutenticado
 from src.modules.chamados.domain.entities import Chamado
 from src.modules.chamados.domain.state_machine import ESTADOS_TERMINAIS
 from src.modules.chamados.interfaces import FiltroChamados, IOperacoesTriagem, Pagina
-from src.modules.triagem.schemas import AtribuicaoDTO, FiltroFilaDTO, ReencaminhamentoDTO
+from src.modules.triagem.schemas import (
+    AjustePrioridadeDTO,
+    AtribuicaoDTO,
+    FiltroFilaDTO,
+    ReencaminhamentoDTO,
+)
 
 
 class ServicoTriagem:
@@ -46,8 +51,16 @@ class ServicoTriagem:
 
     def reencaminhar(self, protocolo: str, dados: ReencaminhamentoDTO,
                      ator: UsuarioAutenticado) -> Chamado:
-        if ator.perfil is not Perfil.EXECUTOR:
-            raise AcessoNegado("RN04: somente o Executor responsável reencaminha o chamado.")
+        if ator.perfil not in (Perfil.GESTOR, Perfil.ADMIN):
+            raise AcessoNegado("D2: somente o Gestor ou Administrador reencaminha o chamado.")
         if not ator.vinculo_ativo:
             raise AcessoNegado("RN02: vínculo institucional inativo.")
         return self._operacoes.reencaminhar(protocolo, dados.motivo, ator)
+
+    def ajustar_prioridade(self, protocolo: str, dados: AjustePrioridadeDTO,
+                           ator: UsuarioAutenticado) -> Chamado:
+        if ator.perfil not in (Perfil.GESTOR, Perfil.ADMIN):
+            raise AcessoNegado("RF10: somente o Gestor ou Administrador ajusta a prioridade.")
+        if not ator.vinculo_ativo:
+            raise AcessoNegado("RN02: vínculo institucional inativo.")
+        return self._operacoes.ajustar_prioridade(protocolo, dados.prioridade, dados.motivo, ator)
