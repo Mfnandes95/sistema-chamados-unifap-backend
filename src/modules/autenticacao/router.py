@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Request, Response, status
+import ipaddress
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Request, Response, status
 
 from src.core.container import ContainerDep
 from src.core.exceptions import NaoAutenticado, ValidacaoDominio, log_seguranca
@@ -25,14 +28,50 @@ from src.modules.autenticacao.service import SENHA_PADRAO_SEED
 
 router = APIRouter(tags=["autenticação e usuários"])
 
+UsuarioIdPath = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{2,64}$")]
+_REDES_INFRA_PROXY = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _ip_externo(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return not any(ip in rede for rede in _REDES_INFRA_PROXY if ip.version == rede.version)
+
 
 def _ip_cliente(request: Request, confiar_proxy: bool) -> str:
-    """V24: lê X-Forwarded-For somente quando atrás de proxy reverso confiável."""
+    """V24: escolhe IP válido mais à direita em X-Forwarded-For para impedir spoofing do 1º salto."""
     if confiar_proxy:
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
-            return xff.split(",")[0].strip() or "desconhecido"
-    return request.client.host if request.client else "desconhecido"
+            ultimo_valido: str | None = None
+            for parte in reversed(xff.split(",")[-16:]):
+                candidato = parte.strip()
+                if not candidato or len(candidato) > 64:
+                    continue
+                try:
+                    ip_obj = ipaddress.ip_address(candidato)
+                except ValueError:
+                    continue
+                if ultimo_valido is None:
+                    ultimo_valido = str(ip_obj)
+                if _ip_externo(ip_obj):
+                    return str(ip_obj)
+            if ultimo_valido is not None:
+                return ultimo_valido
+    if request.client and request.client.host:
+        try:
+            return str(ipaddress.ip_address(request.client.host))
+        except ValueError:
+            pass
+    return "desconhecido"
 
 
 @router.post("/api/v1/auth/login", response_model=TokenResponse)
@@ -79,7 +118,17 @@ def alterar_propria_senha(
     dados: AlterarPropriaSenhaRequest, usuario: UsuarioAtivoParaTroca, container: ContainerDep
 ) -> Response:
     """Autoatendimento: redefine a própria senha, invalida sessões antigas e rotaciona o token."""
-    container.autenticador.alterar_propria_senha(usuario.id, dados.senha_atual, dados.nova_senha)
+    s = container.settings
+    chave_conta = f"alt:{usuario.id}"
+    container.limitador_login.verificar(chave_conta, s.login_max_tentativas_conta)
+    try:
+        container.autenticador.alterar_propria_senha(
+            usuario.id, dados.senha_atual, dados.nova_senha
+        )
+    except NaoAutenticado:
+        container.limitador_login.registrar_falha(chave_conta)
+        raise
+    container.limitador_login.limpar(chave_conta)
     atualizado = container.autenticador.obter_por_id(usuario.id)
     nova_versao = atualizado.sessao_versao if atualizado is not None else usuario.sessao_versao + 1
     novo_token = criar_token(
@@ -144,7 +193,7 @@ def listar_usuarios(_: Admin, container: ContainerDep) -> list[UsuarioAutenticad
 
 @router.patch("/api/v1/usuarios/{usuario_id}", response_model=UsuarioAutenticado)
 def atualizar_usuario(
-    usuario_id: str,
+    usuario_id: UsuarioIdPath,
     dados: AtualizarUsuarioRequest,
     admin: Admin,
     container: ContainerDep,
@@ -167,7 +216,7 @@ def atualizar_usuario(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 def redefinir_senha_admin(
-    usuario_id: str,
+    usuario_id: UsuarioIdPath,
     dados: RedefinirSenhaAdminRequest,
     admin: Admin,
     container: ContainerDep,

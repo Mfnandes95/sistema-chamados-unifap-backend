@@ -64,11 +64,14 @@ class ChamadoSnapshot:
 
 
 class IRepositorioChamado(Protocol):
-    def salvar(self, chamado: Chamado, versao_esperada: int) -> None:
-        """Grava somente se a versão persistida == `versao_esperada` (0 = inserção).
+    def salvar(self, chamado: Chamado, atualizado_em_esperado: datetime | None) -> None:
+        """Concorrência otimista por `atualizado_em` (coluna real do banco).
 
-        Lança ConflitoConcorrencia caso contrário (equivale a
-        `UPDATE ... WHERE versao = :versao_esperada` no banco real).
+        `atualizado_em_esperado=None` indica inserção (falha se o protocolo já existir).
+        Caso contrário grava somente se o `atualizado_em` persistido for igual ao
+        informado (`UPDATE ... WHERE atualizado_em = :esperado`); senão lança
+        ConflitoConcorrencia. O repositório pode reescrever campos gerados pelo
+        banco (protocolo, prioridade, atualizado_em) na própria entidade.
         """
         ...
 
@@ -96,6 +99,9 @@ class IOperacoesTriagem(Protocol):
                  observacao: str | None) -> Chamado: ...
 
     def reencaminhar(self, protocolo: str, motivo: str, ator: UsuarioAutenticado) -> Chamado: ...
+
+    def ajustar_prioridade(self, protocolo: str, prioridade: Prioridade, motivo: str | None,
+                           ator: UsuarioAutenticado) -> Chamado: ...
 
 
 class IRegistroEvidencias(Protocol):

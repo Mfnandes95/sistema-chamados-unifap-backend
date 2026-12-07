@@ -2,6 +2,7 @@
 
 import copy
 import threading
+from datetime import datetime
 
 from src.core.exceptions import ConflitoConcorrencia
 from src.modules.chamados.domain.entities import Chamado, RegistroAuditoria
@@ -30,16 +31,17 @@ class InMemoryRepositorioChamado:
         self._auditoria: list[RegistroAuditoria] = []
         self._lock = threading.RLock()
 
-    def salvar(self, chamado: Chamado, versao_esperada: int) -> None:
+    def salvar(self, chamado: Chamado, atualizado_em_esperado: datetime | None) -> None:
         with self._lock:
             atual = self._chamados.get(chamado.protocolo)
-            versao_atual = atual.versao if atual is not None else 0
-            if versao_atual != versao_esperada:  # V05 / V06
+            persistido = atual.atualizado_em if atual is not None else None
+            # V05 / V06: inserção exige protocolo livre; atualização exige o mesmo atualizado_em lido.
+            if persistido != atualizado_em_esperado:
                 raise ConflitoConcorrencia(
                     f"Chamado {chamado.protocolo} foi alterado por outra operação. "
                     "Recarregue e tente novamente.")
-            if chamado.versao <= versao_esperada:
-                raise ValueError("A versão do chamado deve ser incrementada antes de salvar.")
+            if persistido is not None and chamado.atualizado_em <= persistido:
+                raise ValueError("`atualizado_em` deve avançar a cada gravação.")
             self._chamados[chamado.protocolo] = copy.deepcopy(chamado)
 
     def obter(self, protocolo: str) -> Chamado | None:

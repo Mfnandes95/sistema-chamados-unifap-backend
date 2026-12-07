@@ -31,16 +31,29 @@ ProtocoloPath = Annotated[str, Path(pattern=PROTOCOLO_REGEX)]
 
 
 def _resposta_chamado(chamado_obj: object, ator: UsuarioAtual, c: ContainerDep) -> ChamadoResponse:
+    from src.modules.autenticacao.schemas import Perfil
     from src.modules.chamados.domain.entities import Chamado
 
     assert isinstance(chamado_obj, Chamado)
-    sol_u = c.autenticador.obter_por_id(chamado_obj.solicitante_id)
-    ex_u = c.autenticador.obter_por_id(chamado_obj.executor_id) if chamado_obj.executor_id else None
+    ocultar_internos = (not ator.vinculo_ativo) or ator.perfil is Perfil.SOLICITANTE
+    sol_nome = (
+        ator.nome
+        if chamado_obj.solicitante_id == ator.id
+        else (
+            u.nome if (u := c.autenticador.obter_por_id(chamado_obj.solicitante_id)) else None
+        )
+    )
+    ex_u = (
+        c.autenticador.obter_por_id(chamado_obj.executor_id)
+        if chamado_obj.executor_id and not ocultar_internos
+        else None
+    )
     return ChamadoResponse.de_entidade(
         chamado_obj,
         ator.perfil,
-        solicitante_nome=sol_u.nome if sol_u else None,
+        solicitante_nome=sol_nome,
         executor_nome=ex_u.nome if ex_u else None,
+        ocultar_internos=not ator.vinculo_ativo,
     )
 
 

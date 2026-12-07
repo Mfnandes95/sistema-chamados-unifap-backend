@@ -6,7 +6,7 @@
   const me = () => App.me();
   const $ = (root, s) => root.querySelector(s);
   const $$ = (root, s) => [...root.querySelectorAll(s)];
-  const ORD = ['alta', 'media', 'baixa'];
+  const ORD = ['critica', 'alta', 'media', 'baixa'];
   const SETORES_OP = SETORES.filter(s => !['Administração do campus', 'Reitoria'].includes(s));
   const now = () => new Date().toISOString();
 
@@ -281,7 +281,8 @@
       const gestor = DB.can('gestor');
       const ehExecutor = DB.can('executor') && (c.executor === u.id || (!c.executor && c.equipe && c.equipe === u.setor));
       const acts = [];
-      if (gestor && c.estado === 'triagem') acts.push(`<a class="btn btn-primary btn-block" href="#/fila/${c.id}/atribuir">${ic('assignment_ind')}Atribuir chamado</a>`);
+      if (gestor && ['triagem', 'reencaminhado'].includes(c.estado)) acts.push(`<a class="btn btn-primary btn-block" href="#/fila/${c.id}/atribuir">${ic('assignment_ind')}Atribuir chamado</a>`);
+      if (gestor && ['atribuido', 'atendimento'].includes(c.estado)) acts.push(`<button class="btn btn-secondary btn-block" type="button" data-reencaminhar>${ic('alt_route')}Reencaminhar</button>`);
       if (ehExecutor && ['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado)) acts.push(`<a class="btn ${acts.length ? 'btn-secondary' : 'btn-primary'} btn-block" href="#/atendimento/${c.id}">${ic('construction')}Registrar atendimento</a>`);
       const back = gestor ? ['Fila de triagem', '#/fila'] : ehExecutor ? ['Demandas', '#/demandas'] : ['Fila de triagem', '#/fila'];
       return `${Shared.backLink(back[1], back[0])}
@@ -297,7 +298,28 @@
           </aside>
         </div>`;
     },
-    mount(root, id) { Shared.bindCommon(root, DB.chamado(id), () => App.render()); }
+    mount(root, id) {
+      const c = DB.chamado(id);
+      Shared.bindCommon(root, c, () => App.render());
+      $(root, '[data-reencaminhar]')?.addEventListener('click', async () => {
+        const opts = SETORES_OP.filter(s => s !== c.equipe);
+        const fd = await dialog({
+          title: 'Reencaminhar chamado',
+          body: `<p>Use quando o problema for de outro setor. O chamado volta para a fila como reencaminhado.</p>
+            <div class="field"><label for="st">Setor competente</label><select class="select" id="st" name="setor">${opts.map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
+            <div class="field"><label for="js">Justificativa</label><textarea class="textarea" id="js" name="just" style="min-height:90px" placeholder="Ex.: a fechadura é mecânica, não eletrônica."></textarea></div>`,
+          confirm: 'Reencaminhar',
+          validate: (f, form) => { const ta = form.querySelector('#js'); const m = f.get('just').trim().length < 15 ? 'Explique o motivo com pelo menos 15 caracteres.' : ''; fieldError(ta, m); if (m) ta.focus(); return m; }
+        });
+        if (!fd) return;
+        if (!['atribuido', 'atendimento'].includes(c.estado)) { toast('Não é possível reencaminhar: o chamado mudou de situação.', 'err'); return App.render(); }
+        const setor = fd.get('setor');
+        c.estado = 'reencaminhado'; c.equipe = setor; c.executor = '';
+        c.historico.push({ em: new Date().toISOString(), autor: me().id, tipo: 'estado', texto: `Reencaminhado para ${setor}: ${fd.get('just').trim()}`, publico: true });
+        DB.save(); toast(`Chamado reencaminhado para ${setor}.`);
+        location.hash = '#/fila';
+      });
+    }
   };
 
   /* =========================================================
@@ -365,25 +387,23 @@
       const podeComentar = responsavel || DB.can('gestor');
       let acts = '';
       if (!responsavel) {
-        acts = `<section class="aside-note">${ic('lock')} ${DB.can('gestor') ? 'Somente o executor atribuído pode iniciar, resolver ou reencaminhar o atendimento.' : 'Este chamado está com outra equipe ou executor. Você pode consultar, mas não registrar atendimento.'}</section>`;
+        acts = `<section class="aside-note">${ic('lock')} ${DB.can('gestor') ? 'Somente o executor atribuído pode iniciar ou resolver o atendimento.' : 'Este chamado está com outra equipe ou executor. Você pode consultar, mas não registrar atendimento.'}</section>`;
       } else if (['atribuido', 'reencaminhado'].includes(c.estado)) {
         acts = `<section class="panel panel-pad stack-sm"><h2 class="h3">Próximo passo</h2>
-          <p class="small muted">Inicie quando a equipe começar a trabalhar no local. O solicitante deixa de poder cancelar.</p>
-          <button class="btn btn-primary btn-block" type="button" data-act="iniciar">${ic('play_arrow')}Iniciar atendimento</button>
-          <button class="btn btn-secondary btn-block" type="button" data-act="reencaminhar">${ic('alt_route')}Reencaminhar</button></section>`;
+          <p class="small muted">Inicie quando a equipe começar a trabalhar no local.</p>
+          <button class="btn btn-primary btn-block" type="button" data-act="iniciar">${ic('play_arrow')}Iniciar atendimento</button></section>`;
       } else if (c.estado === 'atendimento') {
         acts = `<section class="panel panel-pad stack-sm"><h2 class="h3">Próximo passo</h2>
           <p class="small muted">Marque como resolvido quando o problema estiver corrigido. O solicitante confirma a conclusão.</p>
-          <button class="btn btn-primary btn-block" type="button" data-act="resolver">${ic('task_alt')}Marcar como resolvido</button>
-          <button class="btn btn-secondary btn-block" type="button" data-act="reencaminhar">${ic('alt_route')}Reencaminhar</button></section>`;
+          <button class="btn btn-primary btn-block" type="button" data-act="resolver">${ic('task_alt')}Marcar como resolvido</button></section>`;
       } else {
         acts = `<section class="aside-note">${ic(ESTADOS[c.estado].icon)} Chamado ${ESTADOS[c.estado].label.toLowerCase()}. Não há ações de atendimento pendentes.</section>`;
       }
       const canEdit = responsavel && ['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado);
       const prox = !responsavel ? '' : ['atribuido', 'reencaminhado'].includes(c.estado)
-        ? `<button class="btn btn-secondary" type="button" data-act="reencaminhar">${ic('alt_route')}Reencaminhar</button><button class="btn btn-primary" type="button" data-act="iniciar">${ic('play_arrow')}Iniciar atendimento</button>`
+        ? `<button class="btn btn-primary" type="button" data-act="iniciar">${ic('play_arrow')}Iniciar atendimento</button>`
         : c.estado === 'atendimento'
-          ? `<button class="btn btn-secondary" type="button" data-act="reencaminhar">${ic('alt_route')}Reencaminhar</button><button class="btn btn-primary" type="button" data-act="resolver">${ic('task_alt')}Marcar como resolvido</button>` : '';
+          ? `<button class="btn btn-primary" type="button" data-act="resolver">${ic('task_alt')}Marcar como resolvido</button>` : '';
       return `${DB.can('executor') ? Shared.backLink('#/demandas', 'Demandas') : Shared.backLink('#/fila', 'Fila de triagem')}
         ${Shared.ticketHead(c)}
         ${Shared.trailPanel(c)}
@@ -422,24 +442,6 @@
           c.estado = 'resolvido';
           c.historico.push({ em: now(), autor: me().id, tipo: 'estado', texto: 'Marcado como resolvido.' + (rs ? ' ' + rs : ''), publico: true });
           DB.save(); toast(`Chamado ${c.id} marcado como resolvido.`); rerender();
-        }
-        if (act === 'reencaminhar') {
-          const opts = SETORES_OP.filter(s => s !== c.equipe);
-          const fd = await dialog({
-            title: 'Reencaminhar chamado',
-            body: `<p>Use quando o problema for de outro setor. A gestão e o novo setor veem a justificativa.</p>
-              <div class="field"><label for="st">Setor competente</label><select class="select" id="st" name="setor">${opts.map(s => `<option>${esc(s)}</option>`).join('')}</select></div>
-              <div class="field"><label for="js">Justificativa</label><textarea class="textarea" id="js" name="just" style="min-height:90px" placeholder="Ex.: a fechadura é mecânica, não eletrônica."></textarea></div>`,
-            confirm: 'Reencaminhar',
-            validate: (f, form) => { const ta = form.querySelector('#js'); const m = f.get('just').trim().length < 15 ? 'Explique o motivo com pelo menos 15 caracteres.' : ''; fieldError(ta, m); if (m) ta.focus(); return m; }
-          });
-          if (!fd) return;
-          if (!['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado)) return reject('Não é possível reencaminhar: o chamado mudou de situação.');
-          const setor = fd.get('setor');
-          c.estado = 'reencaminhado'; c.equipe = setor; c.executor = '';
-          c.historico.push({ em: now(), autor: me().id, tipo: 'estado', texto: `Reencaminhado para ${setor}: ${fd.get('just').trim()}`, publico: true });
-          DB.save(); toast(`Chamado reencaminhado para ${setor}.`);
-          location.hash = DB.can('executor') ? '#/demandas' : '#/fila';
         }
       });
     }

@@ -24,10 +24,11 @@ _STATUS_PARA_DB: dict[StatusChamado, str] = {
     StatusChamado.ABERTO: "aguardando_triagem",
     StatusChamado.ATRIBUIDO: "atribuido",
     StatusChamado.EM_ATENDIMENTO: "em_atendimento",
+    StatusChamado.REENCAMINHADO: "reencaminhado",
     StatusChamado.RESOLVIDO: "resolvido",
-    StatusChamado.REABERTO: "reencaminhado",
     StatusChamado.FECHADO: "concluido",
     StatusChamado.CANCELADO: "cancelado",
+    StatusChamado.REABERTO: "reaberto",
 }
 _DB_PARA_STATUS: dict[str, StatusChamado] = {v: k for k, v in _STATUS_PARA_DB.items()}
 
@@ -35,12 +36,15 @@ _PRIO_PARA_DB: dict[Prioridade, str] = {
     Prioridade.BAIXA: "baixa",
     Prioridade.MEDIA: "media",
     Prioridade.ALTA: "alta",
-    Prioridade.CRITICA: "alta",
+    Prioridade.CRITICA: "critica",
 }
-_DB_PARA_PRIO: dict[str, Prioridade] = {
-    "baixa": Prioridade.BAIXA,
-    "media": Prioridade.MEDIA,
-    "alta": Prioridade.ALTA,
+_DB_PARA_PRIO: dict[str, Prioridade] = {v: k for k, v in _PRIO_PARA_DB.items()}
+
+_PERFIL_PARA_PAPEL_DB: dict[Perfil, str] = {
+    Perfil.SOLICITANTE: "solicitante",
+    Perfil.EXECUTOR: "executor",
+    Perfil.GESTOR: "gestor",
+    Perfil.ADMIN: "admin",
 }
 
 _ACAO_PARA_TIPO_EVENTO: dict[str, str] = {
@@ -51,6 +55,7 @@ _ACAO_PARA_TIPO_EVENTO: dict[str, str] = {
     "INICIO_ATENDIMENTO": "mudanca_situacao",
     "RESOLUCAO": "mudanca_situacao",
     "REABERTURA": "mudanca_situacao",
+    "AJUSTE_PRIORIDADE": "mudanca_situacao",
     "FECHAMENTO_AUTOMATICO": "mudanca_situacao",
     "AVALIACAO_FECHAMENTO": "avaliacao",
     "CANCELAMENTO": "cancelamento",
@@ -92,7 +97,6 @@ class SupabaseRepositorioChamado:
     def __init__(self, client: SupabaseClient) -> None:
         self._client = client
         self._lock = threading.RLock()
-        self._versoes: dict[str, int] = {}
 
     def _mapas_catalogo(self) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
         ambs = self._client.select("ambientes", {"select": "id,codigo"})
@@ -150,12 +154,9 @@ class SupabaseRepositorioChamado:
                     enviado_por=str(e_row["enviado_por_id"]),
                     enviado_em=_parse_dt(e_row.get("criado_em")) or criado,
                 ))
-        versao = self._versoes.setdefault(protocolo, 1)
         descricao = str(row["descricao"])
-        titulo = descricao.splitlines()[0][:120] if descricao else f"Chamado {protocolo}"
         return Chamado(
             protocolo=protocolo,
-            titulo=titulo,
             descricao=descricao,
             solicitante_id=str(row["solicitante_id"]),
             local_id=amb_uuid_to_cod.get(str(row["ambiente_id"]), str(row["ambiente_id"])),
@@ -165,29 +166,40 @@ class SupabaseRepositorioChamado:
             criado_em=criado,
             atualizado_em=atualizado,
             impacta_aulas=bool(row.get("impede_atividade_letiva", False)),
-            pessoas_afetadas=0,
             status=status,
             executor_id=str(row["executor_id"]) if row.get("executor_id") else None,
+            atribuido_por_id=(
+                str(row["atribuido_por_id"]) if row.get("atribuido_por_id") else None
+            ),
+            atribuido_em=_parse_dt(row.get("atribuido_em")),
+            solucao_aplicada=(
+                str(row["solucao_aplicada"]) if row.get("solucao_aplicada") else None
+            ),
+            motivo_cancelamento=(
+                str(row["motivo_cancelamento"]) if row.get("motivo_cancelamento") else None
+            ),
             comentarios=comentarios,
             evidencias=evidencias,
             avaliacao=avaliacao,
             resolvido_em=concluido if status is StatusChamado.RESOLVIDO else None,
             fechado_em=concluido if status is StatusChamado.FECHADO else None,
             reaberturas=0,
-            versao=versao,
         )
 
-    def salvar(self, chamado: Chamado, versao_esperada: int) -> None:
+    def salvar(self, chamado: Chamado, atualizado_em_esperado: datetime | None) -> None:
         with self._lock:
             existentes = self._client.select(
                 "chamados",
                 {"select": "id,protocolo,atualizado_em", "protocolo": f"eq.{chamado.protocolo}", "limit": "1"},
             )
             existe = bool(existentes)
-            versao_atual = self._versoes.get(chamado.protocolo, 1 if existe else 0)
-            if versao_atual != versao_esperada:
+            if atualizado_em_esperado is None and existe:
                 raise ConflitoConcorrencia(
-                    f"Chamado {chamado.protocolo} foi alterado por outra operação."
+                    f"Chamado {chamado.protocolo} já existe."
+                )
+            if atualizado_em_esperado is not None and not existe:
+                raise ConflitoConcorrencia(
+                    f"Chamado {chamado.protocolo} não encontrado para atualização."
                 )
             amb_map, _, cat_map, _ = self._mapas_catalogo()
             amb_uuid = amb_map.get(chamado.local_id.upper())
@@ -206,29 +218,51 @@ class SupabaseRepositorioChamado:
                 "prioridade": _PRIO_PARA_DB[chamado.prioridade],
                 "status": _STATUS_PARA_DB[chamado.status],
                 "executor_id": chamado.executor_id,
+                "atribuido_por_id": chamado.atribuido_por_id,
+                "atribuido_em": (
+                    chamado.atribuido_em.isoformat() if chamado.atribuido_em else None
+                ),
+                "solucao_aplicada": chamado.solucao_aplicada,
+                "motivo_cancelamento": chamado.motivo_cancelamento,
                 "nota_avaliacao": chamado.avaliacao.nota if chamado.avaliacao else None,
                 "comentario_avaliacao": chamado.avaliacao.comentario if chamado.avaliacao else None,
                 "concluido_em": concluido_dt.isoformat() if concluido_dt is not None else None,
                 "atualizado_em": chamado.atualizado_em.isoformat(),
             }
 
-            if versao_esperada == 0:
+            if atualizado_em_esperado is None:
                 payload["criado_em"] = chamado.criado_em.isoformat()
                 inserido = self._client.insert("chamados", payload)
                 chamado_uuid = str(inserido["id"])
-                # O trigger BEFORE INSERT do Supabase pode gerar o protocolo oficial (ex.: 2026-000002).
+                # Triggers BEFORE INSERT do Supabase definem protocolo e prioridade oficiais.
                 if inserido.get("protocolo"):
                     chamado.protocolo = str(inserido["protocolo"])
+                if inserido.get("prioridade"):
+                    chamado.prioridade = _DB_PARA_PRIO.get(
+                        str(inserido["prioridade"]), chamado.prioridade
+                    )
+                if inserido.get("atualizado_em"):
+                    chamado.atualizado_em = _parse_dt(inserido["atualizado_em"]) or chamado.atualizado_em
             else:
                 chamado_uuid = str(existentes[0]["id"])
+                atual_db_raw = existentes[0].get("atualizado_em")
+                atual_db = _parse_dt(atual_db_raw)
+                if atual_db is not None and atual_db != atualizado_em_esperado:
+                    raise ConflitoConcorrencia(
+                        f"Chamado {chamado.protocolo} foi alterado por outra operação."
+                    )
                 filtros_update = {"id": f"eq.{chamado_uuid}"}
-                if existentes[0].get("atualizado_em"):
-                    # V25: concorrência otimista distribuída usando `atualizado_em` no Postgres.
-                    filtros_update["atualizado_em"] = f"eq.{existentes[0]['atualizado_em']}"
+                if atual_db_raw:
+                    # Concorrência otimista distribuída usando `atualizado_em` no Postgres.
+                    filtros_update["atualizado_em"] = f"eq.{atual_db_raw}"
                 atualizados = self._client.update("chamados", filtros_update, payload)
                 if not atualizados:
                     raise ConflitoConcorrencia(
                         f"Chamado {chamado.protocolo} foi alterado concorrentemente."
+                    )
+                if atualizados[0].get("atualizado_em"):
+                    chamado.atualizado_em = (
+                        _parse_dt(atualizados[0]["atualizado_em"]) or chamado.atualizado_em
                     )
 
             # Sincroniza comentários internos e evidências recém-adicionados
@@ -271,7 +305,8 @@ class SupabaseRepositorioChamado:
                             "criado_em": ev.enviado_em.isoformat(),
                         })
 
-            self._versoes[chamado.protocolo] = chamado.versao
+            # Concluído: remove atualização de _versoes
+            return
 
     def obter(self, protocolo: str) -> Chamado | None:
         linhas = self._client.select(
@@ -301,11 +336,16 @@ class SupabaseRepositorioChamado:
             if registro.ator_id == "SISTEMA"
             else registro.ator_id
         )
+        papel_db = (
+            _PERFIL_PARA_PAPEL_DB.get(registro.ator_perfil, "gestor")
+            if registro.ator_perfil is not None
+            else ("gestor" if not registro.visivel_solicitante else "solicitante")
+        )
         self._client.insert("chamado_historico", {
             "id": registro.id,
             "chamado_id": chamado_uuid,
             "autor_id": autor_id,
-            "papel_no_momento": "gestor" if not registro.visivel_solicitante else "solicitante",
+            "papel_no_momento": papel_db,
             "tipo_evento": _ACAO_PARA_TIPO_EVENTO.get(registro.acao, "mudanca_situacao"),
             "titulo_evento": registro.acao,
             "detalhe": registro.detalhe,

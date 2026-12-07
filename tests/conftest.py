@@ -21,13 +21,11 @@ MATRICULAS = {
 }
 
 CHAMADO_VALIDO = {
-    "titulo": "Ar-condicionado parado",
     "descricao": "O ar-condicionado do laboratório não liga desde ontem.",
     "local_id": "BL1-1-LAB1",
     "categoria_id": "CLIMATIZACAO",
     "equipamento": "AR_CONDICIONADO",
     "impacta_aulas": True,
-    "pessoas_afetadas": 40,
 }
 
 

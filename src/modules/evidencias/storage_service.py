@@ -49,8 +49,11 @@ _EXT_POR_MIME: Final[dict[str, str]] = {
 # Anti-SSRF: aceita somente links oficiais do Google Drive e extrai apenas o file_id alfanumérico.
 _PADROES_DRIVE: Final = (
     re.compile(r"^https://drive\.google\.com/file/d/([A-Za-z0-9_-]{10,64})(?:/.*|\?.*)?$"),
-    re.compile(r"^https://drive\.google\.com/open\?id=([A-Za-z0-9_-]{10,64})(?:&.*)?$"),
-    re.compile(r"^https://drive\.google\.com/uc\?(?:.*&)?id=([A-Za-z0-9_-]{10,64})(?:&.*)?$"),
+    re.compile(r"^https://drive\.google\.com/open\?id=([A-Za-z0-9_-]{10,64})(?:&[^#\s]*)?$"),
+    re.compile(
+        r"^https://drive\.google\.com/uc\?(?:[^#&\s]+=[^#&\s]*&)*"
+        r"id=([A-Za-z0-9_-]{10,64})(?:&[^#\s]*)?$"
+    ),
 )
 
 _HOSTS_REDIRECT_DRIVE: Final = frozenset({
@@ -80,7 +83,11 @@ def detectar_mime_por_assinatura(cabecalho: bytes) -> str | None:
         return "image/png"
     if cabecalho[:4] == b"RIFF" and cabecalho[8:12] == b"WEBP":
         return "image/webp"
-    if cabecalho[4:8] == b"ftyp":
+    if (
+        len(cabecalho) >= 12
+        and cabecalho[4:8] == b"ftyp"
+        and all(32 <= b <= 126 for b in cabecalho[8:12])
+    ):
         return "video/mp4"
     return None
 
@@ -120,6 +127,50 @@ def _validar_url_redirect_drive(url: httpx.URL) -> None:
         raise ValidacaoDominio("Redirecionamento fora do domínio do Google Drive.")
 
 
+def _caminho_storage_seguro(caminho: str) -> bool:
+    if not caminho or caminho.startswith("/") or any(c in caminho for c in ("?", "#", "\x00", "\\")):
+        return False
+    return ".." not in PurePath(caminho).parts
+
+
+class _LeitorAssinaturaStreaming:
+    """Acumula os primeiros 16 bytes antes de validar magic bytes, seguro contra chunks curtos."""
+
+    def __init__(self, esperado: str | None = None) -> None:
+        self.esperado = esperado
+        self.mime_detectado: str | None = None
+        self._buf = bytearray()
+        self._validado = False
+
+    def alimentar(self, bloco: bytes) -> None:
+        if self._validado:
+            return
+        faltam = 16 - len(self._buf)
+        if faltam > 0:
+            self._buf.extend(bloco[:faltam])
+        if len(self._buf) >= 16:
+            self.finalizar()
+
+    def finalizar(self) -> str:
+        if not self._validado:
+            cab = bytes(self._buf)
+            if self.esperado is not None:
+                if not assinatura_confere(self.esperado, cab):
+                    raise ArquivoInvalido("Conteúdo não corresponde ao tipo declarado.")
+                self.mime_detectado = self.esperado
+            else:
+                detectado = detectar_mime_por_assinatura(cab)
+                if detectado is None:
+                    raise ArquivoInvalido(
+                        "O arquivo do Google Drive não é uma imagem "
+                        "(JPG/PNG/WEBP) ou vídeo MP4 acessível publicamente."
+                    )
+                self.mime_detectado = detectado
+            self._validado = True
+        assert self.mime_detectado is not None
+        return self.mime_detectado
+
+
 class ServicoArmazenamentoEvidencias:
     def __init__(
         self,
@@ -149,16 +200,15 @@ class ServicoArmazenamentoEvidencias:
 
         if self._supabase is not None:
             buf = bytearray()
-            primeiro = True
+            validador = _LeitorAssinaturaStreaming(esperado=mime_canonico)
             while bloco := await leitor(TAMANHO_BLOCO):
-                if primeiro and not assinatura_confere(mime_canonico, bloco[:16]):
-                    raise ArquivoInvalido("Conteúdo não corresponde ao tipo declarado.")
-                primeiro = False
                 if len(buf) + len(bloco) > self._limite:
                     raise ArquivoMuitoGrande(f"Arquivo excede {self._limite} bytes.")
+                validador.alimentar(bloco)
                 buf.extend(bloco)
             if not buf:
                 raise ArquivoInvalido("Arquivo vazio.")
+            validador.finalizar()
             objeto_path = f"{protocolo}/{evidencia_id}{extensao}"
             self._supabase.upload_storage(self._bucket, objeto_path, bytes(buf), mime_canonico)
             try:
@@ -178,17 +228,16 @@ class ServicoArmazenamentoEvidencias:
         total = 0
         try:
             async with aiofiles.open(destino, "wb") as arquivo:
-                primeiro = True
+                validador = _LeitorAssinaturaStreaming(esperado=mime_canonico)
                 while bloco := await leitor(TAMANHO_BLOCO):
-                    if primeiro and not assinatura_confere(mime_canonico, bloco[:16]):
-                        raise ArquivoInvalido("Conteúdo não corresponde ao tipo declarado.")
-                    primeiro = False
                     total += len(bloco)
                     if total > self._limite:
                         raise ArquivoMuitoGrande(f"Arquivo excede {self._limite} bytes.")
+                    validador.alimentar(bloco)
                     await arquivo.write(bloco)
             if total == 0:
                 raise ArquivoInvalido("Arquivo vazio.")
+            validador.finalizar()
             # V17: se o registro falhar (ex.: conflito de concorrência ou limite), remove o arquivo.
             self._registro.registrar_evidencia(protocolo, Evidencia(
                 evidencia_id, nome_seguro, mime_canonico, total, str(destino),
@@ -233,49 +282,38 @@ class ServicoArmazenamentoEvidencias:
                                 "Não foi possível baixar do Google Drive. Verifique se o link está "
                                 "compartilhado como 'Qualquer pessoa com o link'."
                             )
+                        cl = resp.headers.get("content-length")
+                        if cl and cl.isdigit() and int(cl) > self._limite:
+                            raise ArquivoMuitoGrande(f"Arquivo excede {self._limite} bytes.")
+                        validador = _LeitorAssinaturaStreaming()
                         if self._supabase is not None:
-                            primeiro = True
                             async for bloco in resp.aiter_bytes(TAMANHO_BLOCO):
                                 if not bloco:
                                     continue
-                                if primeiro:
-                                    mime_detectado = detectar_mime_por_assinatura(bloco[:16])
-                                    if mime_detectado is None:
-                                        raise ArquivoInvalido(
-                                            "O arquivo do Google Drive não é uma imagem "
-                                            "(JPG/PNG/WEBP) ou vídeo MP4 acessível publicamente."
-                                        )
-                                    primeiro = False
                                 total += len(bloco)
                                 if total > self._limite:
                                     raise ArquivoMuitoGrande(
                                         f"Arquivo excede {self._limite} bytes."
                                     )
+                                validador.alimentar(bloco)
                                 dados_mem.extend(bloco)
                         else:
                             pasta = self._diretorio / protocolo
                             await aiofiles.os.makedirs(pasta, exist_ok=True)
                             temp_destino = pasta / f"{evidencia_id}.tmp"
                             async with aiofiles.open(temp_destino, "wb") as arquivo:
-                                primeiro = True
                                 async for bloco in resp.aiter_bytes(TAMANHO_BLOCO):
                                     if not bloco:
                                         continue
-                                    if primeiro:
-                                        mime_detectado = detectar_mime_por_assinatura(bloco[:16])
-                                        if mime_detectado is None:
-                                            raise ArquivoInvalido(
-                                                "O arquivo do Google Drive não é uma imagem "
-                                                "(JPG/PNG/WEBP) ou vídeo MP4 acessível "
-                                                "publicamente."
-                                            )
-                                        primeiro = False
                                     total += len(bloco)
                                     if total > self._limite:
                                         raise ArquivoMuitoGrande(
                                             f"Arquivo excede {self._limite} bytes."
                                         )
+                                    validador.alimentar(bloco)
                                     await arquivo.write(bloco)
+                        if total > 0:
+                            mime_detectado = validador.finalizar()
                         break
                 else:
                     raise ValidacaoDominio("Excesso de redirecionamentos no link do Google Drive.")
@@ -330,7 +368,7 @@ class ServicoArmazenamentoEvidencias:
         self, protocolo: str, evidencia_id: str, ator: UsuarioAutenticado
     ) -> ArquivoEvidencia:
         ev = self._registro.obter_evidencia(protocolo, evidencia_id, ator)
-        if self._supabase is not None and not ev.caminho.startswith("/"):
+        if self._supabase is not None and _caminho_storage_seguro(ev.caminho):
             dados = self._supabase.download_storage(self._bucket, ev.caminho)
             if dados is not None:
                 return ArquivoEvidencia(
