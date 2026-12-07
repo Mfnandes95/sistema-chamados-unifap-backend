@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.core.schemas import EntradaBase
+
 
 class Perfil(StrEnum):
     SOLICITANTE = "SOLICITANTE"
@@ -11,11 +13,7 @@ class Perfil(StrEnum):
     ADMIN = "ADMIN"
 
 
-class _Entrada(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-
-class LoginRequest(_Entrada):
+class LoginRequest(EntradaBase):
     matricula: str = Field(pattern=r"^\d{6,12}$", examples=["20230001"])
     senha: str = Field(min_length=8, max_length=128)
 
@@ -43,10 +41,10 @@ class UsuarioAutenticado(BaseModel):
     sessao_versao: int = Field(default=1, exclude=True)
 
 
-class CriarUsuarioRequest(_Entrada):
+class CriarUsuarioRequest(EntradaBase):
     matricula: str = Field(pattern=r"^\d{6,12}$", examples=["20240099"])
     nome: str = Field(min_length=3, max_length=120)
-    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=160)
+    email: str = Field(pattern=r"^[^@\s]+@(?:[^@\s.]+\.)+[^@\s.]+$", max_length=160)
     senha: str = Field(min_length=8, max_length=128)
     perfil: Perfil = Perfil.SOLICITANTE
     vinculo: Literal["discente", "docente", "tecnico_administrativo"] = "discente"
@@ -55,27 +53,27 @@ class CriarUsuarioRequest(_Entrada):
     deve_redefinir_senha: bool = False
 
 
-class RedefinirSenhaAdminRequest(_Entrada):
+class RedefinirSenhaAdminRequest(EntradaBase):
     nova_senha: str = Field(min_length=8, max_length=128)
     deve_redefinir_senha: bool = True
 
 
-class AtualizarUsuarioRequest(_Entrada):
+class AtualizarUsuarioRequest(EntradaBase):
     perfil: Perfil | None = None
     setor: str | None = Field(default=None, max_length=64)
     vinculo_ativo: bool | None = None
 
 
-class AlterarPropriaSenhaRequest(_Entrada):
+class AlterarPropriaSenhaRequest(EntradaBase):
     senha_atual: str = Field(min_length=8, max_length=128)
     nova_senha: str = Field(min_length=10, max_length=128)
 
 
-class EsqueciSenhaRequest(_Entrada):
-    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=160)
+class EsqueciSenhaRequest(EntradaBase):
+    email: str = Field(pattern=r"^[^@\s]+@(?:[^@\s.]+\.)+[^@\s.]+$", max_length=160)
 
 
-class ConfirmarRedefinicaoSenhaRequest(_Entrada):
+class ConfirmarRedefinicaoSenhaRequest(EntradaBase):
     token: str = Field(min_length=16, max_length=256)
     nova_senha: str = Field(min_length=10, max_length=128)
 

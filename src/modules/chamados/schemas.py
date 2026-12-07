@@ -3,8 +3,9 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from src.core.schemas import EntradaBase
 from src.modules.autenticacao.schemas import Perfil
 from src.modules.chamados.domain.entities import (
     Chamado,
@@ -13,55 +14,47 @@ from src.modules.chamados.domain.entities import (
     StatusChamado,
 )
 
-PROTOCOLO_REGEX = r"^(UNIFAP-\d{4}(0[1-9]|1[0-2])-\d{6}|\d{4}-\d{6})$"
+PROTOCOLO_REGEX = r"^\d{4}-\d{6}$"
+"""Formato oficial AAAA-NNNNNN gerado pelo banco."""
 Codigo = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9_\-]{2,40}$")]
 
 
-class _Entrada(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+class AbrirChamadoRequest(EntradaBase):
+    """Sem `titulo` (não existe no banco) e sem critérios de escore: a prioridade
+    inicial depende só de `impacta_aulas` (= `impede_atividade_letiva`)."""
 
-
-class AbrirChamadoRequest(_Entrada):
-    titulo: str = Field(min_length=5, max_length=120)
-    descricao: str = Field(min_length=10, max_length=2000)
+    descricao: str = Field(min_length=20, max_length=1000)
     local_id: Codigo
     categoria_id: Codigo
     equipamento: Codigo | None = None
     impacta_aulas: bool = False
-    pessoas_afetadas: int = Field(default=0, ge=0, le=10_000)
-
-    @model_validator(mode="after")
-    def _titulo_diferente_descricao(self) -> "AbrirChamadoRequest":
-        if self.titulo.casefold() == self.descricao.casefold():
-            raise ValueError("Descrição deve detalhar o problema, não repetir o título.")
-        return self
 
 
-class ComentarioRequest(_Entrada):
+class ComentarioRequest(EntradaBase):
     texto: str = Field(min_length=1, max_length=2000)
     interno: bool = False
 
 
-class ResolverRequest(_Entrada):
+class ResolverRequest(EntradaBase):
     solucao: str = Field(min_length=10, max_length=2000)
 
 
-class AvaliacaoRequest(_Entrada):
+class AvaliacaoRequest(EntradaBase):
     nota: int = Field(ge=1, le=5)
     comentario: str | None = Field(default=None, max_length=500)
 
 
-class MotivoRequest(_Entrada):
+class MotivoRequest(EntradaBase):
     motivo: str = Field(min_length=10, max_length=1000)
 
 
-class FiltroChamadosQuery(_Entrada):
+class FiltroChamadosQuery(EntradaBase):
     status: StatusChamado | None = None
     prioridade: Prioridade | None = None
-    local_id: str | None = None
-    categoria_id: str | None = None
+    local_id: str | None = Field(default=None, max_length=64)
+    categoria_id: str | None = Field(default=None, max_length=64)
     limite: int = Field(default=50, ge=1, le=100)
-    deslocamento: int = Field(default=0, ge=0)
+    deslocamento: int = Field(default=0, ge=0, le=100_000)
 
 
 class ComentarioResponse(BaseModel):
@@ -94,7 +87,6 @@ class AvaliacaoResponse(BaseModel):
 class ChamadoResumoResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     protocolo: str
-    titulo: str
     status: StatusChamado
     prioridade: Prioridade
     local_id: str
@@ -111,10 +103,13 @@ class ChamadoResponse(ChamadoResumoResponse):
     executor_nome: str | None = None
     equipamento: str | None
     impacta_aulas: bool
-    pessoas_afetadas: int
     reaberturas: int
     resolvido_em: datetime | None
     fechado_em: datetime | None
+    solucao_aplicada: str | None = None
+    motivo_cancelamento: str | None = None
+    atribuido_por_id: str | None = None
+    atribuido_em: datetime | None = None
     comentarios: list[ComentarioResponse]
     evidencias: list[EvidenciaResponse]
     avaliacao: AvaliacaoResponse | None
@@ -127,23 +122,29 @@ class ChamadoResponse(ChamadoResumoResponse):
         *,
         solicitante_nome: str | None = None,
         executor_nome: str | None = None,
+        ocultar_internos: bool = False,
     ) -> "ChamadoResponse":
-        """Solicitantes nunca recebem comentários internos da equipe técnica."""
+        """Solicitantes e vínculos inativos nunca recebem comentários internos da equipe."""
+        ocultar = ocultar_internos or perfil is Perfil.SOLICITANTE
         comentarios = [
             ComentarioResponse.model_validate(c) for c in chamado.comentarios
-            if not (c.interno and perfil is Perfil.SOLICITANTE)
+            if not (c.interno and ocultar)
         ]
         return cls(
-            protocolo=chamado.protocolo, titulo=chamado.titulo, status=chamado.status,
+            protocolo=chamado.protocolo, status=chamado.status,
             prioridade=chamado.prioridade, local_id=chamado.local_id,
             categoria_id=chamado.categoria_id, executor_id=chamado.executor_id,
             criado_em=chamado.criado_em, atualizado_em=chamado.atualizado_em,
             descricao=chamado.descricao, solicitante_id=chamado.solicitante_id,
             solicitante_nome=solicitante_nome,
-            executor_nome=None if perfil is Perfil.SOLICITANTE else executor_nome,
+            executor_nome=None if ocultar else executor_nome,
             equipamento=chamado.equipamento, impacta_aulas=chamado.impacta_aulas,
-            pessoas_afetadas=chamado.pessoas_afetadas, reaberturas=chamado.reaberturas,
+            reaberturas=chamado.reaberturas,
             resolvido_em=chamado.resolvido_em, fechado_em=chamado.fechado_em,
+            solucao_aplicada=chamado.solucao_aplicada,
+            motivo_cancelamento=chamado.motivo_cancelamento,
+            atribuido_por_id=None if ocultar else chamado.atribuido_por_id,
+            atribuido_em=None if ocultar else chamado.atribuido_em,
             comentarios=comentarios,
             evidencias=[EvidenciaResponse.model_validate(e) for e in chamado.evidencias],
             avaliacao=(AvaliacaoResponse.model_validate(chamado.avaliacao)

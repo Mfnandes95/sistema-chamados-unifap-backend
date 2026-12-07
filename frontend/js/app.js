@@ -61,7 +61,7 @@
       <div class="topbar-inner">
         <a class="brand" href="#/painel">
           <img src="assets/logo-unifap.png" alt="">
-          <span><span class="brand-name">UNIFAP Chamados</span><span class="brand-sub">Manutenção e infraestrutura</span></span>
+          <span><span class="brand-name">SIGAC</span><span class="brand-sub">Atendimento e chamados — UNIFAP</span></span>
         </a>
         <div class="navdrop">
           <button class="navbtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="nav" data-navtoggle>
@@ -129,7 +129,7 @@
     if (route.public) {
       app.innerHTML = screen.render(...params);
       screen.mount && screen.mount(app, ...params);
-      document.title = 'Entrar — UNIFAP Chamados';
+      document.title = 'Entrar — SIGAC';
       return;
     }
 
@@ -145,7 +145,7 @@
       ? `<a class="fab" href="#/abrir">${ic('add')}Abrir chamado</a>` : '';
     app.innerHTML = header(path) + `<main id="main" class="page" tabindex="-1">${body}</main>` + fab;
     if (allowed && body && screen.mount) screen.mount(app.querySelector('main'), ...params);
-    document.title = (screen.title ? (typeof screen.title === 'function' ? screen.title(...params) : screen.title) + ' — ' : '') + 'UNIFAP Chamados';
+    document.title = (screen.title ? (typeof screen.title === 'function' ? screen.title(...params) : screen.title) + ' — ' : '') + 'SIGAC';
     window.scrollTo(0, 0);
     if (!app.contains(document.activeElement) || document.activeElement === document.body) {
       app.querySelector('main')?.focus({ preventScroll: true });

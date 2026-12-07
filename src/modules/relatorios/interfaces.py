@@ -2,7 +2,9 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.core.schemas import EntradaBase
 
 
 class FormatoExportacao(StrEnum):
@@ -10,13 +12,11 @@ class FormatoExportacao(StrEnum):
     PDF = "pdf"
 
 
-class FiltroRelatorioDTO(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class FiltroRelatorioDTO(EntradaBase):
     data_inicio: datetime | None = None
     data_fim: datetime | None = None
-    local_id: str | None = None
-    categoria_id: str | None = None
+    local_id: str | None = Field(default=None, max_length=64)
+    categoria_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("data_inicio", "data_fim", mode="after")
     @classmethod

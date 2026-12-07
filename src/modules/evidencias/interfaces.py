@@ -5,6 +5,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.core.schemas import EntradaBase
 from src.modules.autenticacao.schemas import UsuarioAutenticado
 
 LeitorBytes = Callable[[int], Awaitable[bytes]]
@@ -21,9 +22,7 @@ class EvidenciaDTO(BaseModel):
     enviado_em: datetime
 
 
-class ImportarDriveRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
+class ImportarDriveRequest(EntradaBase):
     url: str = Field(min_length=20, max_length=512)
     nome_arquivo: str | None = Field(default=None, max_length=200)
 

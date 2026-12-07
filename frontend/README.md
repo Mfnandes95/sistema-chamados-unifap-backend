@@ -1,4 +1,4 @@
-# UNIFAP Chamados — protótipo navegável
+# SIGAC — protótipo navegável
 
 Interface do sistema de chamados de infraestrutura (telas T01–T14), só com HTML, CSS e JavaScript.
 Não há back-end nem banco de dados: os dados são simulados em `js/data.js` e ficam guardados

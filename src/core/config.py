@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     )
 
     ambiente: Literal["desenvolvimento", "teste", "producao"] = "desenvolvimento"
-    nome_app: str = "Sistema de Chamados UNIFAP"
+    nome_app: str = "SIGAC – Sistema Integrado de Gestão de Atendimento e Chamados da UNIFAP"
 
     # --- Sessão / JWT (V01, V09)
     jwt_secret: str = Field(default=SEGREDO_DESENVOLVIMENTO, min_length=32)

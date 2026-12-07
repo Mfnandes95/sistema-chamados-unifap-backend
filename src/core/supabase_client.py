@@ -90,19 +90,25 @@ class SupabaseClient:
         return str(dados["id"])
 
     def obter_app_metadata_auth(self, usuario_id: str) -> dict[str, Any]:
-        """Lê `app_metadata` do usuário no Supabase Auth (não editável pelo usuário)."""
+        """Lê `app_metadata` do usuário no Supabase Auth (fail-closed em falha)."""
         try:
             r = httpx.get(
                 f"{self._root_url}/auth/v1/admin/users/{usuario_id}",
                 headers=self._auth_admin_headers(),
                 timeout=10.0,
             )
-            if r.status_code != 200:
-                return {}
-            meta = r.json().get("app_metadata")
-            return cast(dict[str, Any], meta) if isinstance(meta, dict) else {}
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            log_app.error("Falha de rede ao ler app_metadata no Supabase Auth: %s", exc)
+            raise ErroPersistenciaSupabase(
+                "Serviço de autenticação temporariamente indisponível."
+            ) from exc
+        if r.status_code == 404:
             return {}
+        if r.status_code >= 400:
+            log_app.error("Erro Supabase Auth ler app_metadata (%s): %s", r.status_code, r.text[:300])
+            raise ErroPersistenciaSupabase("Não foi possível validar o estado da sessão.")
+        meta = r.json().get("app_metadata")
+        return cast(dict[str, Any], meta) if isinstance(meta, dict) else {}
 
     def deletar_usuario_auth(self, usuario_id: str) -> None:
         try:
@@ -148,7 +154,7 @@ class SupabaseClient:
             raise ErroPersistenciaSupabase("Não foi possível atualizar a senha.")
 
     def atualizar_app_metadata_auth(self, usuario_id: str, campos: dict[str, Any]) -> None:
-        """Mescla campos no `app_metadata` no Supabase Auth (ex.: invalidação persistente de sessões)."""
+        """Mescla campos no `app_metadata` no Supabase Auth (fail-closed em falha)."""
         try:
             r = httpx.put(
                 f"{self._root_url}/auth/v1/admin/users/{usuario_id}",
@@ -158,9 +164,14 @@ class SupabaseClient:
             )
         except httpx.HTTPError as exc:
             log_app.error("Falha de rede ao atualizar app_metadata no Supabase Auth: %s", exc)
-            return
+            raise ErroPersistenciaSupabase(
+                "Serviço de autenticação temporariamente indisponível."
+            ) from exc
         if r.status_code >= 400:
-            log_app.error("Erro Supabase Auth atualizar app_metadata (%s): %s", r.status_code, r.text[:300])
+            log_app.error(
+                "Erro Supabase Auth atualizar app_metadata (%s): %s", r.status_code, r.text[:300]
+            )
+            raise ErroPersistenciaSupabase("Não foi possível atualizar o estado da sessão.")
 
     def solicitar_recuperacao_auth(self, email: str, api_key: str) -> None:
         """Dispara e-mail de recuperação de senha nativo do Supabase Auth."""
