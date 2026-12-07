@@ -188,19 +188,16 @@ class SupabaseRepositorioChamado:
 
     def salvar(self, chamado: Chamado, atualizado_em_esperado: datetime | None) -> None:
         with self._lock:
-            existentes = self._client.select(
-                "chamados",
-                {"select": "id,protocolo,atualizado_em", "protocolo": f"eq.{chamado.protocolo}", "limit": "1"},
-            )
-            existe = bool(existentes)
-            if atualizado_em_esperado is None and existe:
-                raise ConflitoConcorrencia(
-                    f"Chamado {chamado.protocolo} já existe."
+            existentes: list[dict[str, Any]] = []
+            if atualizado_em_esperado is not None:
+                existentes = self._client.select(
+                    "chamados",
+                    {"select": "id,protocolo,atualizado_em", "protocolo": f"eq.{chamado.protocolo}", "limit": "1"},
                 )
-            if atualizado_em_esperado is not None and not existe:
-                raise ConflitoConcorrencia(
-                    f"Chamado {chamado.protocolo} não encontrado para atualização."
-                )
+                if not existentes:
+                    raise ConflitoConcorrencia(
+                        f"Chamado {chamado.protocolo} não encontrado para atualização."
+                    )
             amb_map, _, cat_map, _ = self._mapas_catalogo()
             amb_uuid = amb_map.get(chamado.local_id.upper())
             cat_uuid = cat_map.get(chamado.categoria_id.upper())
@@ -209,7 +206,6 @@ class SupabaseRepositorioChamado:
 
             concluido_dt = chamado.fechado_em or chamado.resolvido_em
             payload: dict[str, Any] = {
-                "protocolo": chamado.protocolo,
                 "solicitante_id": chamado.solicitante_id,
                 "categoria_id": cat_uuid,
                 "ambiente_id": amb_uuid,
@@ -231,6 +227,9 @@ class SupabaseRepositorioChamado:
             }
 
             if atualizado_em_esperado is None:
+                # O protocolo oficial é gerado pelo trigger BEFORE INSERT do Postgres
+                # a partir da sequência global; não enviar o placeholder em memória
+                # evita colisão quando o servidor reinicia.
                 payload["criado_em"] = chamado.criado_em.isoformat()
                 inserido = self._client.insert("chamados", payload)
                 chamado_uuid = str(inserido["id"])

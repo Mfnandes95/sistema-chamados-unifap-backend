@@ -1183,5 +1183,50 @@ async def test_rajada_concorrente_abertura_reabertura_e_teto_evidencias(
         assert len(det.json()["evidencias"]) == len(sucessos_up) <= 2
 
 
+def test_supabase_repositorio_insert_usa_protocolo_do_banco_sem_colisao() -> None:
+    """INSERT no Supabase delega o protocolo ao trigger global, evitando colisão após restart."""
+    from src.modules.chamados.domain.entities import Chamado, Prioridade
+    from src.modules.chamados.supabase_repository import SupabaseRepositorioChamado
+
+    chamadas: list[tuple[str, str, dict[str, object]]] = []
+
+    class _FakeClient:
+        def select(self, tabela: str, _params: dict[str, str]) -> list[dict[str, object]]:
+            if tabela == "ambientes":
+                return [{"id": "amb-1", "codigo": "BL1-1-LAB1"}]
+            if tabela == "categorias":
+                return [{"id": "cat-1", "nome": "Climatizacao"}]
+            raise AssertionError(f"INSERT não deve consultar {tabela} pelo protocolo em memória")
+
+        def insert(self, tabela: str, payload: dict[str, object]) -> dict[str, object]:
+            chamadas.append(("insert", tabela, dict(payload)))
+            assert "protocolo" not in payload
+            return {
+                "id": "ch-uuid-99",
+                "protocolo": "2026-000042",
+                "prioridade": "alta",
+                "atualizado_em": "2026-12-07T15:50:00+00:00",
+            }
+
+    repo = SupabaseRepositorioChamado(_FakeClient())  # type: ignore[arg-type]
+    agora = datetime(2026, 12, 7, 15, 50, tzinfo=UTC)
+    chamado = Chamado(
+        protocolo="2026-000001",
+        descricao="Ar-condicionado sem funcionar no laboratório.",
+        solicitante_id="u-sol-1",
+        local_id="BL1-1-LAB1",
+        categoria_id="CLIMATIZACAO",
+        equipamento=None,
+        prioridade=Prioridade.ALTA,
+        criado_em=agora,
+        atualizado_em=agora,
+        impacta_aulas=True,
+    )
+    repo.salvar(chamado, atualizado_em_esperado=None)
+    assert chamado.protocolo == "2026-000042"
+    assert len(chamadas) == 1
+
+
+
 
 
