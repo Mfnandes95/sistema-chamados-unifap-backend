@@ -90,6 +90,7 @@ class SupabaseAuthAdapter:
         self._client = client
         self._permitir_senha_demo = permitir_senha_demo
         self._publishable_key = publishable_key
+        self._senha_padrao = senha_padrao
         self._hash_padrao = gerar_hash_senha(senha_padrao)
         self._lock = threading.RLock()
         self._tokens_recuperacao: dict[str, _TokenRecuperacao] = {}
@@ -264,6 +265,7 @@ class SupabaseAuthAdapter:
             usuario_id,
             nova_senha,
             deve_redefinir_senha=deve_redefinir_senha,
+            senha_alterada=(nova_senha != self._senha_padrao),
             sessao_versao=alvo.sessao_versao + 1,
         )
 
@@ -302,6 +304,8 @@ class SupabaseAuthAdapter:
             usuario_id, {"sessao_versao": versao_atual + 1}
         )
 
+    _LIMITE_TOKENS_RECUPERACAO = 10_000
+
     def solicitar_recuperacao_senha(self, email: str) -> str | None:
         email_norm = email.lower()
         linhas = self._client.select(
@@ -317,6 +321,13 @@ class SupabaseAuthAdapter:
         agora = datetime.now(UTC)
         token = secrets.token_urlsafe(32)
         with self._lock:
+            for k in [k for k, v in self._tokens_recuperacao.items() if v.expira_em <= agora]:
+                del self._tokens_recuperacao[k]
+            for k in [k for k, v in self._tokens_recuperacao.items() if v.usuario_id == usuario.id]:
+                del self._tokens_recuperacao[k]
+            while len(self._tokens_recuperacao) >= self._LIMITE_TOKENS_RECUPERACAO:
+                mais_antigo = next(iter(self._tokens_recuperacao))
+                del self._tokens_recuperacao[mais_antigo]
             self._tokens_recuperacao[token] = _TokenRecuperacao(
                 usuario.id, agora + timedelta(minutes=15)
             )

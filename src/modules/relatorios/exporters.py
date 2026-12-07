@@ -10,7 +10,10 @@ _PREFIXOS_FORMULA_CSV = ("=", "+", "-", "@", "\t", "\r")
 
 def _sanitizar_celula_csv(valor: str) -> str:
     """V12: neutraliza CSV / Formula Injection em planilhas (OWASP)."""
-    if valor and valor.lstrip().startswith(_PREFIXOS_FORMULA_CSV):
+    if valor and (
+        valor.startswith(_PREFIXOS_FORMULA_CSV)
+        or valor.lstrip().startswith(_PREFIXOS_FORMULA_CSV)
+    ):
         return "'" + valor
     return valor
 

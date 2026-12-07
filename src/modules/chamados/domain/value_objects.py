@@ -4,7 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-PADRAO_PROTOCOLO = re.compile(r"^UNIFAP-\d{4}(0[1-9]|1[0-2])-\d{6}$")
+PADRAO_PROTOCOLO = re.compile(r"^\d{4}-\d{6}$")
+"""Formato oficial do banco: AAAA-NNNNNN (ano + sequência de 6 dígitos)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +25,11 @@ def agora_utc() -> datetime:
 
 
 class GeradorProtocoloUnifap:
-    """Gera protocolos UNIFAP-AAAAMM-NNNNNN com sequência reiniciada a cada mês (thread-safe)."""
+    """Gera protocolos AAAA-NNNNNN com sequência reiniciada a cada ano (thread-safe).
+
+    Cópia em memória da regra do banco: no modo Supabase o protocolo oficial é o
+    gerado pelo trigger BEFORE INSERT e devolvido pelo INSERT.
+    """
 
     def __init__(self, relogio: Callable[[], datetime] = agora_utc) -> None:
         self._relogio = relogio
@@ -32,10 +37,10 @@ class GeradorProtocoloUnifap:
         self._lock = threading.Lock()
 
     def gerar(self) -> Protocolo:
-        periodo = self._relogio().strftime("%Y%m")
+        ano = self._relogio().strftime("%Y")
         with self._lock:
-            seq = self._sequencias.get(periodo, 0) + 1
+            seq = self._sequencias.get(ano, 0) + 1
             if seq > 999_999:
-                raise OverflowError("Sequência mensal de protocolos esgotada.")
-            self._sequencias[periodo] = seq
-        return Protocolo(f"UNIFAP-{periodo}-{seq:06d}")
+                raise OverflowError("Sequência anual de protocolos esgotada.")
+            self._sequencias[ano] = seq
+        return Protocolo(f"{ano}-{seq:06d}")

@@ -246,6 +246,7 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     ABERTO: 'triagem',
     ATRIBUIDO: 'atribuido',
     EM_ATENDIMENTO: 'atendimento',
+    REENCAMINHADO: 'reencaminhado',
     RESOLVIDO: 'resolvido',
     REABERTO: 'reencaminhado',
     FECHADO: 'concluido',
@@ -256,7 +257,7 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     BAIXA: 'baixa',
     MEDIA: 'media',
     ALTA: 'alta',
-    CRITICA: 'alta'
+    CRITICA: 'critica'
   };
 
   function categoriaParaFront(catApi) {
@@ -451,6 +452,9 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
           if (acao === 'REENCAMINHAMENTO') {
             return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado: ${det}` : 'Reencaminhado para nova triagem.' };
           }
+          if (acao === 'AJUSTE_PRIORIDADE') {
+            return { tipo: 'estado', publico: true, texto: det ? `Prioridade ajustada: ${det}` : 'Prioridade ajustada.' };
+          }
           if (acao === 'CANCELAMENTO') {
             return { tipo: 'estado', publico: true, texto: det ? `Cancelado: ${det}` : 'Cancelado.' };
           }
@@ -507,7 +511,7 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
           impedeAula: !!d.impacta_aulas,
           prioridade: PRIO_API_PARA_FRONT[d.prioridade] || 'media',
           estado: STATUS_API_PARA_FRONT[d.status] || 'triagem',
-          descricao: d.descricao || d.titulo,
+          descricao: d.descricao,
           criadoEm: d.criado_em,
           equipe: d.executor_id && catObj ? catObj.setor : '',
           executor: d.executor_id || '',
@@ -578,19 +582,16 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
   }
 
   function payloadChamado(c) {
-    const cat = DB.cat(c.categoria);
-    const titulo = ((cat ? cat.nome : 'Chamado') + ' - ' + DB.localCurto(c.ambiente)).slice(0, 120);
-    const desc = c.descricao && c.descricao.length >= 10
-      ? c.descricao
-      : (c.descricao || '') + ' (detalhamento adicional registrado)';
+    const base = String(c.descricao || '').trim();
+    const desc = base.length >= 20
+      ? base
+      : (base + ' (detalhamento adicional registrado)').slice(0, 1000);
     return {
-      titulo: titulo.length >= 5 ? titulo : 'Chamado UNIFAP',
-      descricao: (desc === titulo ? desc + '.' : desc).slice(0, 2000),
+      descricao: desc.slice(0, 1000),
       local_id: localApi(c.ambiente),
       categoria_id: categoriaApi(c.categoria),
       equipamento: null,
-      impacta_aulas: !!c.impedeAula,
-      pessoas_afetadas: c.impedeAula ? 30 : 5
+      impacta_aulas: !!c.impedeAula
     };
   }
 

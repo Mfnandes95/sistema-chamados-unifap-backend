@@ -5,7 +5,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _PREFIXOS_DOCS = ("/docs", "/redoc", "/openapi.json")
 _PREFIXOS_FRONTEND = ("/css/", "/js/", "/assets/", "/bridge.js")
-_CSP_API = "default-src 'none'; frame-ancestors 'none'"
+_CSP_API = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 _CSP_FRONTEND = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -14,6 +14,9 @@ _CSP_FRONTEND = (
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "
     "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
 )
 

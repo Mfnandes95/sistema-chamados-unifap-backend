@@ -31,10 +31,18 @@ async def test_login_invalido_e_me(client: AsyncClient, tokens: H) -> None:
 
 async def test_fluxo_completo(client: AsyncClient, tokens: H, container: Container) -> None:
     protocolo = await _abrir(client, tokens)
-    assert protocolo.startswith("UNIFAP-")
+    assert len(protocolo) == 11 and protocolo[4] == "-" and protocolo[:4].isdigit()
 
     r = await client.get(f"/api/v1/chamados/{protocolo}", headers=tokens["solicitante"])
-    assert r.json()["status"] == "ABERTO" and r.json()["prioridade"] == "CRITICA"
+    assert r.json()["status"] == "ABERTO" and r.json()["prioridade"] == "ALTA"
+
+    # D1/D1a: apenas o gestor ajusta prioridade manualmente (inclusive para CRITICA)
+    r_prio = await client.patch(
+        f"/api/v1/triagem/{protocolo}/prioridade",
+        json={"prioridade": "CRITICA", "motivo": "Laboratório com aula prática imediata."},
+        headers=tokens["gestor"],
+    )
+    assert r_prio.status_code == 200 and r_prio.json()["prioridade"] == "CRITICA"
 
     r = await client.get("/api/v1/triagem/fila", headers=tokens["gestor"])
     assert [x["protocolo"] for x in r.json()] == [protocolo]
@@ -98,12 +106,15 @@ async def test_rbac(client: AsyncClient, tokens: H) -> None:
     # RN02: vínculo inativo não abre chamado
     r = await client.post("/api/v1/chamados", json=CHAMADO_VALIDO, headers=tokens["inativo"])
     assert r.status_code == 403
-    # RN04: executor não atribui; gestor não reencaminha
+    # RN04 / D2: executor não atribui nem reencaminha; solicitante não cancela após triagem
     r = await client.post(f"/api/v1/triagem/{protocolo}/atribuir",
                           json={"executor_id": "u-exe-1"}, headers=tokens["executor"])
     assert r.status_code == 403
     r = await client.post(f"/api/v1/triagem/{protocolo}/reencaminhar",
-                          json={"motivo": "Não é da minha área"}, headers=tokens["gestor"])
+                          json={"motivo": "Não é da minha área"}, headers=tokens["executor"])
+    assert r.status_code == 403
+    r = await client.patch(f"/api/v1/triagem/{protocolo}/prioridade",
+                           json={"prioridade": "BAIXA"}, headers=tokens["executor"])
     assert r.status_code == 403
     # outro solicitante não enxerga
     r = await client.get(f"/api/v1/chamados/{protocolo}", headers=tokens["solicitante2"])
@@ -115,18 +126,30 @@ async def test_rbac(client: AsyncClient, tokens: H) -> None:
                              headers=tokens["solicitante"])).status_code == 403
 
 
-async def test_reencaminhamento_devolve_para_fila(client: AsyncClient, tokens: H) -> None:
+async def test_reencaminhamento_pelo_gestor_muda_para_reencaminhado(
+    client: AsyncClient, tokens: H
+) -> None:
     protocolo = await _abrir(client, tokens)
     await client.post(f"/api/v1/triagem/{protocolo}/atribuir",
                       json={"executor_id": "u-exe-1"}, headers=tokens["gestor"])
-    r = await client.post(f"/api/v1/triagem/{protocolo}/reencaminhar",
-                          json={"motivo": "Problema é de rede, não elétrico."},
-                          headers=tokens["executor2"])
-    assert r.status_code == 404  # V07: não revela existência de chamado alheio
+    # Solicitante não pode cancelar após a triagem (atribuído)
+    r_cancel = await client.post(
+        f"/api/v1/chamados/{protocolo}/cancelar",
+        json={"motivo": "Tentativa após triagem realizada."},
+        headers=tokens["solicitante"],
+    )
+    assert r_cancel.status_code == 422
+    # D2: executor não reencaminha
     r = await client.post(f"/api/v1/triagem/{protocolo}/reencaminhar",
                           json={"motivo": "Problema é de rede, não elétrico."},
                           headers=tokens["executor"])
-    assert r.json()["status"] == "ABERTO" and r.json()["executor_id"] is None
+    assert r.status_code == 403
+    # D2: gestor reencaminha e o chamado vai para REENCAMINHADO
+    r = await client.post(f"/api/v1/triagem/{protocolo}/reencaminhar",
+                          json={"motivo": "Problema é de rede, não elétrico."},
+                          headers=tokens["gestor"])
+    assert r.status_code == 200
+    assert r.json()["status"] == "REENCAMINHADO" and r.json()["executor_id"] is None
 
 
 async def test_validacoes_payload(client: AsyncClient, tokens: H) -> None:

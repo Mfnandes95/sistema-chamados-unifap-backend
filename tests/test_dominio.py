@@ -16,15 +16,15 @@ from src.modules.evidencias.storage_service import assinatura_confere, validar_m
 from src.core.exceptions import ArquivoInvalido
 
 
-def test_protocolo_formato_e_sequencia_mensal() -> None:
-    datas = iter([datetime(2026, 11, 1, tzinfo=UTC)] * 2 + [datetime(2026, 12, 1, tzinfo=UTC)])
+def test_protocolo_formato_e_sequencia_anual() -> None:
+    datas = iter([datetime(2026, 11, 1, tzinfo=UTC)] * 2 + [datetime(2027, 1, 1, tzinfo=UTC)])
     g = GeradorProtocoloUnifap(lambda: next(datas))
-    assert g.gerar().valor == "UNIFAP-202611-000001"
-    assert g.gerar().valor == "UNIFAP-202611-000002"
-    assert g.gerar().valor == "UNIFAP-202612-000001"
+    assert g.gerar().valor == "2026-000001"
+    assert g.gerar().valor == "2026-000002"
+    assert g.gerar().valor == "2027-000001"
 
 
-@pytest.mark.parametrize("valor", ["UNIFAP-202613-000001", "UNIFAP-2026-1", "X-202601-000001"])
+@pytest.mark.parametrize("valor", ["UNIFAP-202611-000001", "2026-1", "26-000001", "2026-0000001"])
 def test_protocolo_invalido(valor: str) -> None:
     with pytest.raises(ValueError):
         Protocolo(valor)
@@ -33,6 +33,9 @@ def test_protocolo_invalido(valor: str) -> None:
 @pytest.mark.parametrize(("atual", "novo", "ok"), [
     (StatusChamado.ABERTO, StatusChamado.ATRIBUIDO, True),
     (StatusChamado.ABERTO, StatusChamado.RESOLVIDO, False),
+    (StatusChamado.ATRIBUIDO, StatusChamado.REENCAMINHADO, True),
+    (StatusChamado.ATRIBUIDO, StatusChamado.ABERTO, False),
+    (StatusChamado.REENCAMINHADO, StatusChamado.ATRIBUIDO, True),
     (StatusChamado.EM_ATENDIMENTO, StatusChamado.RESOLVIDO, True),
     (StatusChamado.RESOLVIDO, StatusChamado.REABERTO, True),
     (StatusChamado.FECHADO, StatusChamado.REABERTO, False),
@@ -45,16 +48,13 @@ def test_maquina_estados(atual: StatusChamado, novo: StatusChamado, ok: bool) ->
             MaquinaEstadosChamado.validar(atual, novo)
 
 
-@pytest.mark.parametrize(("crit", "tipo", "aulas", "pessoas", "esperado"), [
-    (1, TipoLocal.SALA, False, 0, Prioridade.BAIXA),
-    (2, TipoLocal.SALA, False, 0, Prioridade.MEDIA),
-    (2, TipoLocal.LABORATORIO, True, 0, Prioridade.ALTA),
-    (3, TipoLocal.AUDITORIO, True, 100, Prioridade.CRITICA),
+@pytest.mark.parametrize(("impede_letiva", "esperado"), [
+    (False, Prioridade.MEDIA),
+    (True, Prioridade.ALTA),
 ])
-def test_avaliador_prioridade(crit: int, tipo: TipoLocal, aulas: bool, pessoas: int,
-                              esperado: Prioridade) -> None:
+def test_avaliador_prioridade(impede_letiva: bool, esperado: Prioridade) -> None:
     assert AvaliadorDePrioridade().avaliar(
-        CriteriosPrioridade(crit, tipo, aulas, pessoas)) is esperado
+        CriteriosPrioridade(impede_atividade_letiva=impede_letiva)) is esperado
 
 
 def test_catalogo_rd01() -> None:

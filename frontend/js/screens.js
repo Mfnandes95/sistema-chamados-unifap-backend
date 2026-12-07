@@ -99,19 +99,19 @@
           const slot = root.querySelector(`[data-pv="${i}"]`);
           if (!slot) return;
           const cached = window.UnifapMediaCache[`${protoApi}:${a.apiId}`];
-          if (cached) {
-            slot.innerHTML = `<img src="${cached}" alt="${esc(a.nome)}">`;
+          if (cached && cached.startsWith('blob:')) {
+            slot.innerHTML = `<img src="${esc(cached)}" alt="${esc(a.nome)}">`;
             return;
           }
           slot.classList.add('loading');
           carregarMidia(protoApi, a).then(url => {
             if (!slot.isConnected) return;
             slot.classList.remove('loading');
-            if (!url) {
+            if (!url || !url.startsWith('blob:')) {
               slot.innerHTML = ic('broken_image');
               return;
             }
-            slot.innerHTML = `<img src="${url}" alt="${esc(a.nome)}">`;
+            slot.innerHTML = `<img src="${esc(url)}" alt="${esc(a.nome)}">`;
           }).catch(() => {
             if (slot.isConnected) { slot.classList.remove('loading'); slot.innerHTML = ic('broken_image'); }
           });
@@ -139,10 +139,10 @@
             const protoApi = (window.UnifapApi && UnifapApi.protocolos && UnifapApi.protocolos[c.id]) || c.id;
             const url = await carregarMidia(protoApi, a);
             let mediaHtml;
-            if (url) {
+            if (url && url.startsWith('blob:')) {
               mediaHtml = a.tipo === 'video'
-                ? `<video controls style="width:100%;max-height:420px;border-radius:8px;background:#000" src="${url}"></video>`
-                : `<img src="${url}" alt="${esc(a.nome)}" style="width:100%;max-height:420px;object-fit:contain;border-radius:8px;background:var(--sunken)">`;
+                ? `<video controls style="width:100%;max-height:420px;border-radius:8px;background:#000" src="${esc(url)}"></video>`
+                : `<img src="${esc(url)}" alt="${esc(a.nome)}" style="width:100%;max-height:420px;object-fit:contain;border-radius:8px;background:var(--sunken)">`;
             } else {
               mediaHtml = `<div class="dlg-preview" style="flex-direction:column;gap:8px;padding:24px;text-align:center">${ic(a.tipo === 'video' ? 'movie' : 'broken_image')}<span class="muted small">Arquivo indisponível no servidor. Anexe novamente se necessário.</span></div>`;
             }
@@ -281,7 +281,7 @@
         <main class="auth-form" id="main">
           <a class="auth-brand" href="#/login">
             <img src="assets/logo-unifap.png" alt="">
-            <span>UNIFAP Chamados</span>
+            <span>SIGAC</span>
           </a>
           <div class="auth-body">
             <h1 class="auth-title">Entre na sua conta</h1>
@@ -310,7 +310,7 @@
         </main>
         <aside class="auth-panel" aria-label="Sobre o sistema">
           <img class="auth-photo" src="assets/frente-unifap.webp" alt="Entrada do campus Marco Zero do Equador, com a guarita e a placa verde da Universidade Federal do Amapá.">
-          <div class="auth-panel-brand"><img src="assets/logo-unifap.png" alt=""><span>UNIFAP Chamados</span></div>
+          <div class="auth-panel-brand"><img src="assets/logo-unifap.png" alt=""><span>SIGAC</span></div>
           <div class="auth-panel-copy">
             <p class="auth-kicker">Foto: Campus Marco Zero do Equador, Macapá</p>
             <h2 class="auth-headline"><span>Relate o problema.</span> <span>Acompanhe até a solução.</span></h2>
@@ -356,7 +356,7 @@
           toast('Não foi possível contatar o servidor agora.', 'err');
         }
       });
-      const banner = (kind, title, text) => { msg.innerHTML = `<div class="banner ${kind}" role="alert">${ic(kind === 'error' ? 'error' : 'info')}<div><b>${title}</b>${text}</div></div>`; };
+      const banner = (kind, title, text) => { msg.innerHTML = `<div class="banner ${esc(kind)}" role="alert">${ic(kind === 'error' ? 'error' : 'info')}<div><b>${esc(title)}</b>${esc(text)}</div></div>`; };
       form.addEventListener('submit', async e => {
         e.preventDefault();
         msg.innerHTML = '';
@@ -545,7 +545,7 @@
           <div class="panel"><ul class="tlist">${rec.map(c => ticketRow(c, `#/chamado/${c.id}`)).join('')}</ul></div>`;
       }
       if (aval.length) {
-        sections = `<div class="banner info" style="margin-top:24px">${ic('rate_review')}<div><b>${aval.length === 1 ? 'Um chamado seu foi resolvido' : aval.length + ' chamados seus foram resolvidos'}</b>Confirme se o problema acabou e, se quiser, avalie o atendimento. <a href="#/chamado/${aval[0].id}">Abrir ${aval[0].id}</a></div></div>` + sections;
+        sections = `<div class="banner info" style="margin-top:24px">${ic('rate_review')}<div><b>${aval.length === 1 ? 'Um chamado seu foi resolvido' : aval.length + ' chamados seus foram resolvidos'}</b>Confirme se o problema acabou e, se quiser, avalie o atendimento. <a href="#/chamado/${encodeURIComponent(aval[0].id)}">Abrir ${esc(aval[0].id)}</a></div></div>` + sections;
       }
 
       return `<section class="hello">
@@ -971,12 +971,12 @@
       if (!c || c.autor !== me().id) return null;
       const cat = DB.cat(c.categoria) || { nome: c.categoria || 'Geral' };
       let action = '';
-      if (c.estado === 'triagem' || c.estado === 'atribuido' || c.estado === 'reencaminhado') {
+      if (c.estado === 'triagem') {
         action = `<section class="panel panel-pad stack-sm"><h2 class="h3">Cancelar chamado</h2>
-          <p class="small muted">${c.estado === 'triagem' ? 'Você pode cancelar enquanto o chamado aguarda triagem.' : 'O chamado já foi atribuído. Para cancelar, informe o motivo.'}</p>
+          <p class="small muted">Você pode cancelar enquanto o chamado aguarda triagem, informando o motivo.</p>
           <button class="btn btn-danger" type="button" data-cancel>${ic('block')}Cancelar chamado</button></section>`;
-      } else if (c.estado === 'atendimento') {
-        action = `<section class="aside-note">${ic('info')} O atendimento já começou, por isso o chamado não pode mais ser cancelado.</section>`;
+      } else if (['atribuido', 'reencaminhado', 'atendimento'].includes(c.estado)) {
+        action = `<section class="aside-note">${ic('info')} Após a triagem, o chamado não pode mais ser cancelado pelo solicitante.</section>`;
       } else if (c.estado === 'resolvido') {
         nota = 0;
         action = `<section class="panel"><form data-rate novalidate>
@@ -1027,21 +1027,20 @@
       Shared.bindCommon(root, c, rerender);
       const now = () => new Date().toISOString();
       $(root, '[data-cancel]')?.addEventListener('click', async () => {
-        const needs = c.estado !== 'triagem';
         const fd = await dialog({
           title: `Cancelar o chamado ${esc(c.id)}?`,
           body: `<p>O chamado sai da fila e não poderá ser reaberto. Se o problema voltar, será preciso abrir um novo.</p>
-            <div class="field"><label for="just">Motivo${needs ? '' : ' <span class="opt">(opcional)</span>'}</label><textarea class="textarea" id="just" name="just" style="min-height:90px" maxlength="500"></textarea></div>`,
+            <div class="field"><label for="just">Motivo</label><textarea class="textarea" id="just" name="just" style="min-height:90px" maxlength="500"></textarea></div>`,
           confirm: 'Cancelar chamado', cancel: 'Manter chamado', danger: true,
           validate: (f, form) => {
             const ta = form.querySelector('#just');
-            const m = needs && f.get('just').trim().length < 10 ? 'Informe o motivo com pelo menos 10 caracteres.' : '';
+            const m = f.get('just').trim().length < 10 ? 'Informe o motivo com pelo menos 10 caracteres.' : '';
             fieldError(ta, m); if (m) ta.focus(); return m;
           }
         });
         if (!fd) return;
         // revalida o estado atual antes de aplicar (a tela pode estar desatualizada)
-        if (!['triagem', 'atribuido', 'reencaminhado'].includes(c.estado)) { toast('O atendimento já começou. O chamado não pode mais ser cancelado.', 'err'); return rerender(); }
+        if (c.estado !== 'triagem') { toast('O chamado já passou pela triagem e não pode mais ser cancelado.', 'err'); return rerender(); }
         const j = fd.get('just').trim();
         c.estado = 'cancelado';
         c.historico.push({ em: now(), autor: c.autor, tipo: 'estado', texto: 'Cancelado pelo solicitante' + (j ? ': ' + j : '.'), publico: true });

@@ -84,7 +84,12 @@ def criar_token(
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+_MAX_TOKEN_CHARS = 4096
+
+
 def decodificar_token(token: str, settings: Settings) -> ClaimsToken:
+    if len(token) > _MAX_TOKEN_CHARS or token.count(".") != 2:
+        raise NaoAutenticado("Token inválido.")
     try:
         dados: dict[str, Any] = jwt.decode(
             token,

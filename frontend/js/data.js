@@ -16,16 +16,17 @@
   const TRILHA = ['triagem', 'atribuido', 'atendimento', 'resolvido', 'concluido'];
 
   const PRIORIDADES = {
-    alta:  { label: 'Alta',  icon: 'keyboard_double_arrow_up', tone: 'danger' },
-    media: { label: 'Média', icon: 'drag_handle',              tone: 'warning' },
-    baixa: { label: 'Baixa', icon: 'keyboard_arrow_down',      tone: 'neutral' }
+    critica: { label: 'Crítica', icon: 'emergency',               tone: 'danger' },
+    alta:    { label: 'Alta',    icon: 'keyboard_double_arrow_up', tone: 'danger' },
+    media:   { label: 'Média',   icon: 'drag_handle',              tone: 'warning' },
+    baixa:   { label: 'Baixa',   icon: 'keyboard_arrow_down',      tone: 'neutral' }
   };
 
   const PERFIS = {
     solicitante: { label: 'Solicitante',            desc: 'Abrir e acompanhar os próprios chamados' },
     gestor:      { label: 'Gestor / triagem',       desc: 'Fila, atribuição e relatórios' },
     executor:    { label: 'Executor',               desc: 'Demandas e registro de atendimento' },
-    reitoria:    { label: 'Reitoria (consulta)',    desc: 'Relatórios e exportação, sem alterar chamados' },
+    reitoria:    { label: 'Reitoria (gestão)',      desc: 'Mesmas permissões do gestor: fila, atribuição e relatórios' },
     admin:       { label: 'Administrador do sistema', desc: 'Usuários, permissões, locais e categorias' }
   };
 

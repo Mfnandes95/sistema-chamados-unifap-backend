@@ -1,6 +1,7 @@
 from itertools import groupby
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
 from src.core.container import ContainerDep
 from src.modules.autenticacao.dependencies import UsuarioAtual
@@ -16,8 +17,12 @@ router = APIRouter(prefix="/api/v1/catalogo", tags=["catálogo"])
 
 
 @router.get("/locais", response_model=list[LocalDTO])
-def listar_locais(_: UsuarioAtual, container: ContainerDep, bloco: str | None = None,
-                  tipo: TipoLocal | None = None) -> list[LocalDTO]:
+def listar_locais(
+    _: UsuarioAtual,
+    container: ContainerDep,
+    bloco: Annotated[str | None, Query(max_length=64)] = None,
+    tipo: TipoLocal | None = None,
+) -> list[LocalDTO]:
     return list(container.catalogo.listar_locais(bloco, tipo))
 
 

@@ -3,10 +3,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query
 
 from src.core.container import ContainerDep, agendar_notificacoes
-from src.modules.autenticacao.dependencies import EquipeTecnica, Executor, GestorOuAdmin
+from src.modules.autenticacao.dependencies import EquipeTecnica, GestorOuAdmin
 from src.modules.autenticacao.schemas import Perfil
 from src.modules.chamados.schemas import PROTOCOLO_REGEX, ChamadoResumoResponse
 from src.modules.triagem.schemas import (
+    AjustePrioridadeDTO,
     AtribuicaoDTO,
     ExecutorResumoDTO,
     FiltroFilaDTO,
@@ -47,6 +48,12 @@ def atribuir(protocolo: ProtocoloPath, dados: AtribuicaoDTO, ator: GestorOuAdmin
 
 
 @router.post("/{protocolo}/reencaminhar", response_model=ChamadoResumoResponse)
-def reencaminhar(protocolo: ProtocoloPath, dados: ReencaminhamentoDTO, ator: Executor,
+def reencaminhar(protocolo: ProtocoloPath, dados: ReencaminhamentoDTO, ator: GestorOuAdmin,
                  c: ContainerDep) -> ChamadoResumoResponse:
     return ChamadoResumoResponse.model_validate(c.triagem.reencaminhar(protocolo, dados, ator))
+
+
+@router.patch("/{protocolo}/prioridade", response_model=ChamadoResumoResponse)
+def ajustar_prioridade(protocolo: ProtocoloPath, dados: AjustePrioridadeDTO, ator: GestorOuAdmin,
+                       c: ContainerDep) -> ChamadoResumoResponse:
+    return ChamadoResumoResponse.model_validate(c.triagem.ajustar_prioridade(protocolo, dados, ator))
