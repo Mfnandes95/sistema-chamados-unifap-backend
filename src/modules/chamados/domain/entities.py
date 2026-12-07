@@ -120,9 +120,12 @@ class Chamado:
     impacta_aulas: bool = False
     """`chamados.impede_atividade_letiva` (define ALTA x MEDIA na abertura)."""
     status: StatusChamado = StatusChamado.ABERTO
+    setor_id: str | None = None
     executor_id: str | None = None
     atribuido_por_id: str | None = None
     atribuido_em: datetime | None = None
+    orientacao_interna: str | None = None
+    data_limite: datetime | None = None
     solucao_aplicada: str | None = None
     motivo_cancelamento: str | None = None
     comentarios: list[Comentario] = field(default_factory=list)

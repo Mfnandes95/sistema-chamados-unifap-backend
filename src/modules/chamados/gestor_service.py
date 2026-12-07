@@ -276,6 +276,8 @@ class GestorDeChamado:
         chamado.executor_id = executor_id
         chamado.atribuido_por_id = ator.id
         chamado.atribuido_em = agora
+        if observacao:
+            chamado.orientacao_interna = observacao
         # V11: observação interna do gestor não vaza para o solicitante.
         chamado = self._persistir_transicao(
             chamado, esperado, ator.id, "ATRIBUICAO", anterior,
