@@ -1,4 +1,4 @@
-# Sistema de Chamados para Infraestrutura Universitária (UNIFAP) — Backend
+# SIGAC – Sistema Integrado de Gestão de Atendimento e Chamados da UNIFAP — Backend
 
 Motor de backend em **Monólito Modular** com **FastAPI (ASGI)**, **Python 3.12+**, **Pydantic v2** e tipagem estrita (`mypy --strict`).
 

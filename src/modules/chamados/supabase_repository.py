@@ -167,11 +167,16 @@ class SupabaseRepositorioChamado:
             atualizado_em=atualizado,
             impacta_aulas=bool(row.get("impede_atividade_letiva", False)),
             status=status,
+            setor_id=str(row["setor_id"]) if row.get("setor_id") else None,
             executor_id=str(row["executor_id"]) if row.get("executor_id") else None,
             atribuido_por_id=(
                 str(row["atribuido_por_id"]) if row.get("atribuido_por_id") else None
             ),
             atribuido_em=_parse_dt(row.get("atribuido_em")),
+            orientacao_interna=(
+                str(row["orientacao_interna"]) if row.get("orientacao_interna") else None
+            ),
+            data_limite=_parse_dt(row.get("data_limite")),
             solucao_aplicada=(
                 str(row["solucao_aplicada"]) if row.get("solucao_aplicada") else None
             ),
@@ -213,10 +218,15 @@ class SupabaseRepositorioChamado:
                 "impede_atividade_letiva": chamado.impacta_aulas,
                 "prioridade": _PRIO_PARA_DB[chamado.prioridade],
                 "status": _STATUS_PARA_DB[chamado.status],
+                "setor_id": chamado.setor_id,
                 "executor_id": chamado.executor_id,
                 "atribuido_por_id": chamado.atribuido_por_id,
                 "atribuido_em": (
                     chamado.atribuido_em.isoformat() if chamado.atribuido_em else None
+                ),
+                "orientacao_interna": chamado.orientacao_interna,
+                "data_limite": (
+                    chamado.data_limite.isoformat() if chamado.data_limite else None
                 ),
                 "solucao_aplicada": chamado.solucao_aplicada,
                 "motivo_cancelamento": chamado.motivo_cancelamento,

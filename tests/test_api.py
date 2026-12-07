@@ -222,3 +222,20 @@ async def test_live_e_health_supabase_degradado(
         finally:
             if app_sup.state.supabase_client is not None:
                 app_sup.state.supabase_client.close()
+
+
+async def test_frontend_e_bridge_servidos(client: AsyncClient) -> None:
+    r_index = await client.get("/")
+    assert r_index.status_code == 200
+    assert "<title>SIGAC — UNIFAP</title>" in r_index.text
+    assert "/bridge.js" in r_index.text
+
+    r_bridge = await client.get("/bridge.js")
+    assert r_bridge.status_code == 200
+    assert "REENCAMINHADO" in r_bridge.text
+    assert "titulo:" not in r_bridge.text
+
+    r_info = await client.get("/api/v1/info")
+    assert r_info.status_code == 200
+    assert "SIGAC" in r_info.json()["servico"]
+
