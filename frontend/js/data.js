@@ -156,7 +156,9 @@
     },
     can(perm) {
       const u = state.sessao && this.user(state.sessao);
-      return !!u && u.perfis.includes(perm);
+      if (!u) return false;
+      if (u.perfis.includes(perm)) return true;
+      return perm === 'gestor' && u.perfis.includes('reitoria');
     }
   };
 

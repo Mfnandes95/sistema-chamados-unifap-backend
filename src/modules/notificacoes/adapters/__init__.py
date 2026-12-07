@@ -26,7 +26,7 @@ class InMemorySmtpAdapter:
         if self.falhar:
             raise ConnectionError("SMTP indisponível (simulado)")
         self.enviadas.append(MensagemEnviada(
-            destinatario.email, evento.protocolo, f"[UNIFAP] {evento.tipo.value}",
+            destinatario.email, evento.protocolo, f"[SIGAC] {evento.tipo.value}",
             evento.mensagem))
 
 
