@@ -100,6 +100,20 @@ class RegistroAuditoria:
     None = ação automática do sistema."""
 
 
+@dataclass(frozen=True, slots=True)
+class ExibicaoChamado:
+    """Dados de exibição (somente leitura) resolvidos pela persistência na listagem.
+
+    Não são gravados: vêm dos relacionamentos `ambientes` → `campi` / `andares` → `blocos`
+    e da contagem de `chamado_evidencias`, evitando N requisições por chamado no painel.
+    """
+
+    local_nome: str | None = None
+    campus: str | None = None
+    bloco: str | None = None
+    qtd_evidencias: int | None = None
+
+
 @dataclass(slots=True)
 class Chamado:
     """Espelha a tabela `chamados` (sem `titulo` e sem coluna de versão, que não existem no banco).
@@ -134,3 +148,5 @@ class Chamado:
     resolvido_em: datetime | None = None
     fechado_em: datetime | None = None
     reaberturas: int = 0
+    exibicao: ExibicaoChamado = field(default_factory=ExibicaoChamado, compare=False)
+    """Somente leitura/listagem; não é persistido (ver `ExibicaoChamado`)."""

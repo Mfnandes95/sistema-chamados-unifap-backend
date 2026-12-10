@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from src.core.schemas import EntradaBase
 from src.modules.autenticacao.schemas import Perfil
+from src.modules.catalogo_locais.schemas import LocalDTO
 from src.modules.chamados.domain.entities import (
     Chamado,
     Prioridade,
@@ -94,6 +95,60 @@ class ChamadoResumoResponse(BaseModel):
     executor_id: str | None
     criado_em: datetime
     atualizado_em: datetime
+
+
+TAMANHO_TITULO = 80
+"""O banco não tem coluna `titulo`: o título exibido é derivado da descrição."""
+
+
+def titulo_de_descricao(descricao: str, tamanho: int = TAMANHO_TITULO) -> str:
+    texto = " ".join(descricao.split())
+    if len(texto) <= tamanho:
+        return texto
+    corte = texto[:tamanho].rsplit(" ", 1)[0] or texto[:tamanho]
+    return corte.rstrip(" ,.;:") + "…"
+
+
+class ChamadoListaResponse(ChamadoResumoResponse):
+    """Item de `GET /chamados`: traz tudo o que a tabela/kanban do painel precisa
+    (protocolo, título, estado, prioridade, campus/bloco, datas) para que o
+    frontend não precise buscar `/chamados/{id}` nem `/historico` de cada item."""
+
+    titulo: str
+    descricao: str
+    solicitante_id: str
+    impacta_aulas: bool
+    local_nome: str | None = None
+    campus: str | None = None
+    bloco: str | None = None
+    qtd_evidencias: int = 0
+    atribuido_em: datetime | None = None
+    resolvido_em: datetime | None = None
+    fechado_em: datetime | None = None
+    nota_avaliacao: int | None = None
+
+    @classmethod
+    def de_entidade(cls, chamado: Chamado, perfil: Perfil, *, ocultar_internos: bool = False,
+                    local: LocalDTO | None = None) -> "ChamadoListaResponse":
+        ocultar = ocultar_internos or perfil is Perfil.SOLICITANTE
+        ex = chamado.exibicao
+        return cls(
+            protocolo=chamado.protocolo, status=chamado.status,
+            prioridade=chamado.prioridade, local_id=chamado.local_id,
+            categoria_id=chamado.categoria_id, executor_id=chamado.executor_id,
+            criado_em=chamado.criado_em, atualizado_em=chamado.atualizado_em,
+            titulo=titulo_de_descricao(chamado.descricao),
+            descricao=chamado.descricao, solicitante_id=chamado.solicitante_id,
+            impacta_aulas=chamado.impacta_aulas,
+            local_nome=ex.local_nome or (local.nome if local else None),
+            campus=ex.campus or (local.campus if local else None),
+            bloco=ex.bloco or (local.bloco if local else None),
+            qtd_evidencias=(ex.qtd_evidencias if ex.qtd_evidencias is not None
+                            else len(chamado.evidencias)),
+            atribuido_em=None if ocultar else chamado.atribuido_em,
+            resolvido_em=chamado.resolvido_em, fechado_em=chamado.fechado_em,
+            nota_avaliacao=chamado.avaliacao.nota if chamado.avaliacao else None,
+        )
 
 
 class ChamadoResponse(ChamadoResumoResponse):
