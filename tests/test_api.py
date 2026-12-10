@@ -234,8 +234,43 @@ async def test_frontend_e_bridge_servidos(client: AsyncClient) -> None:
     assert r_bridge.status_code == 200
     assert "REENCAMINHADO" in r_bridge.text
     assert "titulo:" not in r_bridge.text
+    assert "carregarDetalheChamado" in r_bridge.text
+    assert "montarChamadoResumo" in r_bridge.text
+    assert "Promise.all([" in r_bridge.text
+    # A listagem inicial não deve fazer loop em lotes buscando /chamados/{id} e /historico
+    corpo_sync = r_bridge.text.split("async function carregarChamadosDoBackend()", 1)[1].split(
+        "async function autenticarSessao", 1
+    )[0]
+    assert "/historico" not in corpo_sync
 
     r_info = await client.get("/api/v1/info")
     assert r_info.status_code == 200
     assert "SIGAC" in r_info.json()["servico"]
+
+
+async def test_listagem_chamados_devolve_campos_do_painel(
+    client: AsyncClient, tokens: dict[str, dict[str, str]]
+) -> None:
+    criado = await client.post("/api/v1/chamados", json={
+        **CHAMADO_VALIDO,
+        "descricao": "Tomadas da bancada principal sem energia elétrica desde cedo",
+        "impacta_aulas": True,
+    }, headers=tokens["solicitante"])
+    assert criado.status_code == 201
+    proto = criado.json()["protocolo"]
+
+    r = await client.get("/api/v1/chamados?limite=100", headers=tokens["gestor"])
+    assert r.status_code == 200
+    itens = r.json()
+    item = next(x for x in itens if x["protocolo"] == proto)
+    assert item["titulo"]
+    assert item["descricao"].startswith("Tomadas da bancada")
+    assert item["status"] == "ABERTO"
+    assert item["prioridade"] == "ALTA"
+    assert item["bloco"]
+    assert item["local_nome"]
+    assert item["criado_em"]
+    assert item["qtd_evidencias"] == 0
+    assert item["solicitante_id"]
+
 
