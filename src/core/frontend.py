@@ -119,23 +119,29 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     return mudou;
   }
 
+  let promessaCatalogo = null;
+
   async function garantirCatalogo(forcar) {
-    let mudouCatalogo = false;
-    if (forcar || !catalogoLocais.length) {
-      const rl = await api('GET', '/catalogo/locais');
-      if (rl.ok && Array.isArray(rl.data) && rl.data.length) {
+    if (!forcar && catalogoLocais.length && catalogoCategorias.length) return false;
+    if (promessaCatalogo) return promessaCatalogo;
+    promessaCatalogo = (async () => {
+      const buscarLocais = forcar || !catalogoLocais.length;
+      const buscarCats = forcar || !catalogoCategorias.length;
+      const [rl, rc] = await Promise.all([
+        buscarLocais ? api('GET', '/catalogo/locais') : Promise.resolve(null),
+        buscarCats ? api('GET', '/catalogo/categorias') : Promise.resolve(null)
+      ]);
+      if (rl && rl.ok && Array.isArray(rl.data) && rl.data.length) {
         catalogoLocais = rl.data;
-        mudouCatalogo = aplicarCatalogoNoFront() || mudouCatalogo;
       }
-    }
-    if (forcar || !catalogoCategorias.length) {
-      const rc = await api('GET', '/catalogo/categorias');
-      if (rc.ok && Array.isArray(rc.data) && rc.data.length) {
+      if (rc && rc.ok && Array.isArray(rc.data) && rc.data.length) {
         catalogoCategorias = rc.data;
-        mudouCatalogo = aplicarCatalogoNoFront() || mudouCatalogo;
       }
-    }
-    return mudouCatalogo;
+      return aplicarCatalogoNoFront();
+    })().finally(() => {
+      promessaCatalogo = null;
+    });
+    return promessaCatalogo;
   }
 
   function categoriaApi(catId) {
@@ -343,15 +349,260 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
 
   // Atualiza os chamados existentes NO MESMO OBJETO (preserva referências usadas pelas telas abertas,
   // evitando que ações feitas depois de uma sincronização sejam perdidas).
+  // Quando a listagem retorna apenas o resumo (_detalhado === false), preserva anexos/histórico
+  // já carregados de um chamado detalhado se `atualizadoEm` não mudou.
   function mesclarChamados(reais) {
     const existentes = new Map(DB.s.chamados.map(c => [c.id, c]));
     return reais.map(r => {
       const ex = existentes.get(r.id);
       if (!ex) return r;
+      if (!r._detalhado && ex._detalhado && ex.atualizadoEm && r.atualizadoEm && ex.atualizadoEm === r.atualizadoEm) {
+        const preservados = {
+          anexos: ex.anexos,
+          historico: ex.historico,
+          avaliacao: ex.avaliacao,
+          _detalhado: true
+        };
+        Object.assign(ex, r, preservados);
+        return ex;
+      }
       for (const k of Object.keys(ex)) if (!(k in r)) delete ex[k];
       Object.assign(ex, r);
       return ex;
     });
+  }
+
+  function montarChamadoResumo(resumo) {
+    const proto = resumo.protocolo;
+    const catFront = categoriaParaFront(resumo.categoria_id);
+    const catObj = DB.cat(catFront);
+    const estadoFront = STATUS_API_PARA_FRONT[resumo.status] || 'triagem';
+    garantirUsuarioLocal(resumo.solicitante_id, 'Solicitante');
+    if (resumo.executor_id) garantirUsuarioLocal(resumo.executor_id, 'Executor', 'executor');
+
+    // Histórico sintético mínimo para trilha/relatórios na listagem, sem chamar /historico.
+    const historicoMin = [{
+      em: resumo.criado_em,
+      autor: resumo.solicitante_id,
+      tipo: 'estado',
+      texto: 'Chamado aberto.',
+      publico: true
+    }];
+    if (resumo.atribuido_em || resumo.executor_id) {
+      historicoMin.push({
+        em: resumo.atribuido_em || resumo.atualizado_em || resumo.criado_em,
+        autor: resumo.executor_id || resumo.solicitante_id,
+        tipo: 'estado',
+        texto: `Atribuído à equipe ${catObj ? catObj.setor : 'responsável'}.`,
+        publico: true
+      });
+    }
+    if (resumo.resolvido_em || estadoFront === 'resolvido') {
+      historicoMin.push({
+        em: resumo.resolvido_em || resumo.atualizado_em || resumo.criado_em,
+        autor: resumo.executor_id || resumo.solicitante_id,
+        tipo: 'estado',
+        texto: 'Marcado como resolvido.',
+        publico: true
+      });
+    }
+    if (resumo.fechado_em || estadoFront === 'concluido') {
+      historicoMin.push({
+        em: resumo.fechado_em || resumo.atualizado_em || resumo.criado_em,
+        autor: resumo.solicitante_id,
+        tipo: 'estado',
+        texto: 'Chamado concluído.',
+        publico: true
+      });
+    }
+
+    return {
+      id: proto,
+      categoria: catFront,
+      ambiente: ambienteParaFront(resumo.local_id),
+      localNome: resumo.local_nome || '',
+      campus: resumo.campus || '',
+      bloco: resumo.bloco || '',
+      autor: resumo.solicitante_id,
+      impedeAula: !!resumo.impacta_aulas,
+      prioridade: PRIO_API_PARA_FRONT[resumo.prioridade] || 'media',
+      estado: estadoFront,
+      descricao: resumo.descricao || '',
+      criadoEm: resumo.criado_em,
+      atualizadoEm: resumo.atualizado_em,
+      equipe: resumo.executor_id && catObj ? catObj.setor : '',
+      executor: resumo.executor_id || '',
+      qtdAnexos: Number(resumo.qtd_evidencias || 0),
+      anexos: [],
+      avaliacao: resumo.nota_avaliacao ? { nota: resumo.nota_avaliacao, comentario: '' } : undefined,
+      historico: historicoMin,
+      _detalhado: false
+    };
+  }
+
+  function montarChamadoDetalhado(d, histApi) {
+    const proto = d.protocolo;
+    garantirUsuarioLocal(d.solicitante_id, d.solicitante_nome || 'Solicitante');
+    if (d.executor_id) garantirUsuarioLocal(d.executor_id, d.executor_nome || 'Executor', 'executor');
+
+    const catFront = categoriaParaFront(d.categoria_id);
+    const catObj = DB.cat(catFront);
+
+    const formatarEvento = (h) => {
+      const acao = String(h.acao || '').toUpperCase();
+      const det = h.detalhe ? String(h.detalhe).trim() : '';
+      if (acao === 'ABERTURA') {
+        return { tipo: 'estado', publico: true, texto: det ? `Chamado aberto. ${det.replace(/CRITICA|ALTA/gi, 'alta').replace(/MEDIA/gi, 'média').replace(/BAIXA/gi, 'baixa')}.` : 'Chamado aberto.' };
+      }
+      if (acao === 'ATRIBUICAO') {
+        const mExe = det.match(/Executor\s+([0-9a-f-]{8,36}|[\w-]+)/i);
+        const exeId = mExe ? mExe[1] : d.executor_id;
+        const exeUser = exeId ? DB.user(exeId) : null;
+        const nomeExe = exeUser && exeUser.nome !== 'Executor' ? exeUser.nome : '';
+        const setor = catObj ? catObj.setor : 'equipe responsável';
+        return { tipo: 'estado', publico: true, texto: `Atribuído à equipe ${setor}${nomeExe ? ` (${nomeExe})` : ''}.` };
+      }
+      if (acao === 'OBSERVACAO_ATRIBUICAO') {
+        return { tipo: 'comentario', publico: false, texto: det || 'Observação interna registrada na atribuição.' };
+      }
+      if (acao === 'INICIO_ATENDIMENTO') {
+        return { tipo: 'estado', publico: true, texto: 'Atendimento iniciado.' };
+      }
+      if (acao === 'RESOLUCAO') {
+        return { tipo: 'estado', publico: true, texto: det ? `Marcado como resolvido. ${det}` : 'Marcado como resolvido.' };
+      }
+      if (acao === 'AVALIACAO_FECHAMENTO') {
+        return { tipo: 'avaliacao', publico: true, texto: det ? `Avaliação registrada: ${det.replace(/^Nota\s*/i, '')} de 5.` : 'Chamado concluído e avaliado.' };
+      }
+      if (acao === 'FECHAMENTO_AUTOMATICO') {
+        return { tipo: 'estado', publico: true, texto: det ? `Concluído automaticamente. ${det}` : 'Concluído automaticamente após o prazo.' };
+      }
+      if (acao === 'REABERTURA') {
+        return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado pelo solicitante: ${det}` : 'Chamado reaberto pelo solicitante.' };
+      }
+      if (acao === 'REENCAMINHAMENTO') {
+        return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado: ${det}` : 'Reencaminhado para nova triagem.' };
+      }
+      if (acao === 'AJUSTE_PRIORIDADE') {
+        return { tipo: 'estado', publico: true, texto: det ? `Prioridade ajustada: ${det}` : 'Prioridade ajustada.' };
+      }
+      if (acao === 'CANCELAMENTO') {
+        return { tipo: 'estado', publico: true, texto: det ? `Cancelado: ${det}` : 'Cancelado.' };
+      }
+      if (acao === 'EVIDENCIA') {
+        return { tipo: 'anexo', publico: true, texto: det ? `Evidência anexada: ${det}` : 'Evidência anexada.' };
+      }
+      if (acao.includes('COMENTARIO')) {
+        return { tipo: 'comentario', publico: !acao.includes('INTERNO'), texto: det };
+      }
+      return { tipo: 'estado', publico: !acao.includes('INTERNO'), texto: det ? `${h.acao}: ${det}` : h.acao };
+    };
+
+    const historicoFront = [];
+    for (const h of histApi) {
+      garantirUsuarioLocal(h.ator_id, 'Equipe');
+      const ev = formatarEvento(h);
+      // Comentários internos em chamado_historico vêm sem detalhe; o texto real vem em d.comentarios
+      if (ev.tipo === 'comentario' && !ev.texto) continue;
+      historicoFront.push({
+        em: h.registrado_em,
+        autor: h.ator_id,
+        tipo: ev.tipo,
+        texto: ev.texto,
+        publico: ev.publico
+      });
+    }
+    for (const com of (d.comentarios || [])) {
+      garantirUsuarioLocal(com.autor_id, 'Equipe');
+      const jaTem = historicoFront.some(x => x.texto === com.texto && x.autor === com.autor_id);
+      if (!jaTem && com.texto) {
+        historicoFront.push({
+          em: com.criado_em,
+          autor: com.autor_id,
+          tipo: 'comentario',
+          texto: com.texto,
+          publico: !com.interno
+        });
+      }
+    }
+    historicoFront.sort((a, b) => String(a.em || '').localeCompare(String(b.em || '')));
+    if (!historicoFront.length) {
+      historicoFront.push({
+        em: d.criado_em, autor: d.solicitante_id, tipo: 'estado',
+        texto: 'Chamado aberto.', publico: true
+      });
+    }
+    const anexos = (d.evidencias || []).map(e => ({
+      apiId: e.id,
+      nome: e.nome_arquivo,
+      tipo: (e.content_type || '').startsWith('video') ? 'video' : 'image',
+      tamanho: +(e.tamanho_bytes / 1048576).toFixed(1) || 0.1
+    }));
+    return {
+      id: proto,
+      categoria: catFront,
+      ambiente: ambienteParaFront(d.local_id),
+      autor: d.solicitante_id,
+      impedeAula: !!d.impacta_aulas,
+      prioridade: PRIO_API_PARA_FRONT[d.prioridade] || 'media',
+      estado: STATUS_API_PARA_FRONT[d.status] || 'triagem',
+      descricao: d.descricao,
+      criadoEm: d.criado_em,
+      atualizadoEm: d.atualizado_em,
+      equipe: d.executor_id && catObj ? catObj.setor : '',
+      executor: d.executor_id || '',
+      qtdAnexos: anexos.length,
+      anexos,
+      avaliacao: d.avaliacao ? { nota: d.avaliacao.nota, comentario: d.avaliacao.comentario || '' } : undefined,
+      historico: historicoFront,
+      _detalhado: true
+    };
+  }
+
+  let ultimaSyncEm = 0;
+  const detalhesEmAndamento = new Map();
+
+  function protocoloDaRota() {
+    const h = String(location.hash || '').split('?')[0];
+    const m = h.match(/^#\/(?:chamado|operacao|atendimento|fila)\/([\w-]+)(?:\/atribuir)?$/);
+    return m ? m[1] : null;
+  }
+
+  // Sob demanda: busca /chamados/{id} e /chamados/{id}/historico apenas quando o usuário abre um chamado.
+  async function carregarDetalheChamado(protocolo) {
+    if (!protocolo || !getToken()) return null;
+    if (detalhesEmAndamento.has(protocolo)) return detalhesEmAndamento.get(protocolo);
+    const p = (async () => {
+      const geracaoInicial = geracaoEscrita;
+      if (promessaCatalogo) await promessaCatalogo.catch(() => {});
+      const [rd, rh] = await Promise.all([
+        api('GET', '/chamados/' + encodeURIComponent(protocolo)),
+        api('GET', '/chamados/' + encodeURIComponent(protocolo) + '/historico')
+      ]);
+      if (!rd.ok || !rd.data || escritasEmAndamento > 0 || geracaoInicial !== geracaoEscrita) return null;
+      const histApi = rh.ok && Array.isArray(rh.data) ? rh.data : [];
+      const detalhado = montarChamadoDetalhado(rd.data, histApi);
+      const mapa = loadMap();
+      mapa[detalhado.id] = detalhado.id;
+      saveMap(mapa);
+      const ex = DB.chamado(detalhado.id);
+      if (ex) {
+        Object.assign(ex, detalhado);
+      } else {
+        DB.s.chamados.unshift(detalhado);
+      }
+      originalSave();
+      anterior = snapshot();
+      renderSeguro();
+      return detalhado;
+    })().catch(err => {
+      console.warn('[UNIFAP Bridge detail]', err);
+      return null;
+    }).finally(() => {
+      detalhesEmAndamento.delete(protocolo);
+    });
+    detalhesEmAndamento.set(protocolo, p);
+    return p;
   }
 
   async function carregarChamadosDoBackend() {
@@ -362,188 +613,66 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     const geracaoInicial = geracaoEscrita;
     const obsoleto = () => escritasEmAndamento > 0 || geracaoInicial !== geracaoEscrita;
     try {
-      // Admin carrega lista completa de usuários; Gestor carrega executores ativos para atribuição
-      if (DB.can('admin')) {
-        const ru = await api('GET', '/usuarios');
-        if (ru.ok && Array.isArray(ru.data)) {
-          DB.s.usuarios = ru.data.map(u => ({
-            id: u.id, nome: u.nome, login: u.matricula, ident: u.matricula, email: u.email,
-            tipo: u.perfil === 'SOLICITANTE' ? 'Discente' : 'Servidor',
-            vinculoAtivo: u.vinculo_ativo, acessoAtivo: u.vinculo_ativo,
-            perfis: u.perfil === 'ADMIN' ? ['admin', 'gestor', 'solicitante']
-              : u.perfil === 'GESTOR' ? ['gestor', 'solicitante']
-              : u.perfil === 'EXECUTOR' ? ['executor', 'solicitante'] : ['solicitante'],
-            setor: u.setor || ''
-          }));
-        }
-      } else if (DB.can('gestor')) {
-        const re = await api('GET', '/triagem/executores');
-        if (re.ok && Array.isArray(re.data)) {
-          for (const ex of re.data) {
-            const atual = DB.user(ex.id);
-            if (!atual) {
-              DB.s.usuarios.push({
-                id: ex.id, nome: ex.nome, login: ex.id.slice(0, 8), ident: ex.id.slice(0, 8),
-                tipo: 'Servidor', vinculoAtivo: ex.vinculo_ativo !== false,
-                acessoAtivo: ex.vinculo_ativo !== false, perfis: ['executor', 'solicitante'],
-                setor: ex.setor || ''
-              });
-            } else {
-              atual.nome = ex.nome || atual.nome;
-              atual.setor = ex.setor || '';
-              atual.acessoAtivo = ex.vinculo_ativo !== false;
-              atual.vinculoAtivo = ex.vinculo_ativo !== false;
-              if (!atual.perfis.includes('executor')) atual.perfis.push('executor');
-            }
+      const ehAdmin = DB.can('admin');
+      const ehGestor = !ehAdmin && DB.can('gestor');
+      // Dispara listagem de usuários/executores e listagem de chamados em paralelo (sem N+1).
+      const [rPessoas, rl] = await Promise.all([
+        ehAdmin ? api('GET', '/usuarios')
+          : ehGestor ? api('GET', '/triagem/executores')
+          : Promise.resolve(null),
+        api('GET', '/chamados?limite=100')
+      ]);
+      if (promessaCatalogo) await promessaCatalogo.catch(() => {});
+      if (obsoleto()) return;
+
+      if (ehAdmin && rPessoas && rPessoas.ok && Array.isArray(rPessoas.data)) {
+        DB.s.usuarios = rPessoas.data.map(u => ({
+          id: u.id, nome: u.nome, login: u.matricula, ident: u.matricula, email: u.email,
+          tipo: u.perfil === 'SOLICITANTE' ? 'Discente' : 'Servidor',
+          vinculoAtivo: u.vinculo_ativo, acessoAtivo: u.vinculo_ativo,
+          perfis: u.perfil === 'ADMIN' ? ['admin', 'gestor', 'solicitante']
+            : u.perfil === 'GESTOR' ? ['gestor', 'solicitante']
+            : u.perfil === 'EXECUTOR' ? ['executor', 'solicitante'] : ['solicitante'],
+          setor: u.setor || ''
+        }));
+      } else if (ehGestor && rPessoas && rPessoas.ok && Array.isArray(rPessoas.data)) {
+        for (const ex of rPessoas.data) {
+          const atual = DB.user(ex.id);
+          if (!atual) {
+            DB.s.usuarios.push({
+              id: ex.id, nome: ex.nome, login: ex.id.slice(0, 8), ident: ex.id.slice(0, 8),
+              tipo: 'Servidor', vinculoAtivo: ex.vinculo_ativo !== false,
+              acessoAtivo: ex.vinculo_ativo !== false, perfis: ['executor', 'solicitante'],
+              setor: ex.setor || ''
+            });
+          } else {
+            atual.nome = ex.nome || atual.nome;
+            atual.setor = ex.setor || '';
+            atual.acessoAtivo = ex.vinculo_ativo !== false;
+            atual.vinculoAtivo = ex.vinculo_ativo !== false;
+            if (!atual.perfis.includes('executor')) atual.perfis.push('executor');
           }
         }
       }
 
-      const rl = await api('GET', '/chamados?limite=100');
       if (!rl.ok || !Array.isArray(rl.data) || obsoleto()) return;
 
       const mapa = loadMap();
-
-      async function montarChamado(resumo) {
-        const proto = resumo.protocolo;
-        const [rd, rh] = await Promise.all([
-          api('GET', '/chamados/' + encodeURIComponent(proto)),
-          api('GET', '/chamados/' + encodeURIComponent(proto) + '/historico')
-        ]);
-        if (!rd.ok || !rd.data) return null;
-        const d = rd.data;
-        const histApi = rh.ok && Array.isArray(rh.data) ? rh.data : [];
-
-        garantirUsuarioLocal(d.solicitante_id, d.solicitante_nome || 'Solicitante');
-        if (d.executor_id) garantirUsuarioLocal(d.executor_id, d.executor_nome || 'Executor', 'executor');
-
-        const formatarEvento = (h) => {
-          const acao = String(h.acao || '').toUpperCase();
-          const det = h.detalhe ? String(h.detalhe).trim() : '';
-          if (acao === 'ABERTURA') {
-            return { tipo: 'estado', publico: true, texto: det ? `Chamado aberto. ${det.replace(/CRITICA|ALTA/gi, 'alta').replace(/MEDIA/gi, 'média').replace(/BAIXA/gi, 'baixa')}.` : 'Chamado aberto.' };
-          }
-          if (acao === 'ATRIBUICAO') {
-            const mExe = det.match(/Executor\s+([0-9a-f-]{8,36}|[\w-]+)/i);
-            const exeId = mExe ? mExe[1] : d.executor_id;
-            const exeUser = exeId ? DB.user(exeId) : null;
-            const nomeExe = exeUser && exeUser.nome !== 'Executor' ? exeUser.nome : '';
-            const setor = catObj ? catObj.setor : 'equipe responsável';
-            return { tipo: 'estado', publico: true, texto: `Atribuído à equipe ${setor}${nomeExe ? ` (${nomeExe})` : ''}.` };
-          }
-          if (acao === 'OBSERVACAO_ATRIBUICAO') {
-            return { tipo: 'comentario', publico: false, texto: det || 'Observação interna registrada na atribuição.' };
-          }
-          if (acao === 'INICIO_ATENDIMENTO') {
-            return { tipo: 'estado', publico: true, texto: 'Atendimento iniciado.' };
-          }
-          if (acao === 'RESOLUCAO') {
-            return { tipo: 'estado', publico: true, texto: det ? `Marcado como resolvido. ${det}` : 'Marcado como resolvido.' };
-          }
-          if (acao === 'AVALIACAO_FECHAMENTO') {
-            return { tipo: 'avaliacao', publico: true, texto: det ? `Avaliação registrada: ${det.replace(/^Nota\s*/i, '')} de 5.` : 'Chamado concluído e avaliado.' };
-          }
-          if (acao === 'FECHAMENTO_AUTOMATICO') {
-            return { tipo: 'estado', publico: true, texto: det ? `Concluído automaticamente. ${det}` : 'Concluído automaticamente após o prazo.' };
-          }
-          if (acao === 'REABERTURA') {
-            return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado pelo solicitante: ${det}` : 'Chamado reaberto pelo solicitante.' };
-          }
-          if (acao === 'REENCAMINHAMENTO') {
-            return { tipo: 'estado', publico: true, texto: det ? `Reencaminhado: ${det}` : 'Reencaminhado para nova triagem.' };
-          }
-          if (acao === 'AJUSTE_PRIORIDADE') {
-            return { tipo: 'estado', publico: true, texto: det ? `Prioridade ajustada: ${det}` : 'Prioridade ajustada.' };
-          }
-          if (acao === 'CANCELAMENTO') {
-            return { tipo: 'estado', publico: true, texto: det ? `Cancelado: ${det}` : 'Cancelado.' };
-          }
-          if (acao === 'EVIDENCIA') {
-            return { tipo: 'anexo', publico: true, texto: det ? `Evidência anexada: ${det}` : 'Evidência anexada.' };
-          }
-          if (acao.includes('COMENTARIO')) {
-            return { tipo: 'comentario', publico: !acao.includes('INTERNO'), texto: det };
-          }
-          return { tipo: 'estado', publico: !acao.includes('INTERNO'), texto: det ? `${h.acao}: ${det}` : h.acao };
-        };
-
-        const catFront = categoriaParaFront(d.categoria_id);
-        const catObj = DB.cat(catFront);
-        const historicoFront = [];
-        for (const h of histApi) {
-          garantirUsuarioLocal(h.ator_id, 'Equipe');
-          const ev = formatarEvento(h);
-          // Comentários internos em chamado_historico vêm sem detalhe; o texto real vem em d.comentarios
-          if (ev.tipo === 'comentario' && !ev.texto) continue;
-          historicoFront.push({
-            em: h.registrado_em,
-            autor: h.ator_id,
-            tipo: ev.tipo,
-            texto: ev.texto,
-            publico: ev.publico
-          });
-        }
-        for (const com of (d.comentarios || [])) {
-          garantirUsuarioLocal(com.autor_id, 'Equipe');
-          const jaTem = historicoFront.some(x => x.texto === com.texto && x.autor === com.autor_id);
-          if (!jaTem && com.texto) {
-            historicoFront.push({
-              em: com.criado_em,
-              autor: com.autor_id,
-              tipo: 'comentario',
-              texto: com.texto,
-              publico: !com.interno
-            });
-          }
-        }
-        historicoFront.sort((a, b) => String(a.em || '').localeCompare(String(b.em || '')));
-        if (!historicoFront.length) {
-          historicoFront.push({
-            em: d.criado_em, autor: d.solicitante_id, tipo: 'estado',
-            texto: 'Chamado aberto.', publico: true
-          });
-        }
-        return {
-          id: proto,
-          categoria: catFront,
-          ambiente: ambienteParaFront(d.local_id),
-          autor: d.solicitante_id,
-          impedeAula: !!d.impacta_aulas,
-          prioridade: PRIO_API_PARA_FRONT[d.prioridade] || 'media',
-          estado: STATUS_API_PARA_FRONT[d.status] || 'triagem',
-          descricao: d.descricao,
-          criadoEm: d.criado_em,
-          equipe: d.executor_id && catObj ? catObj.setor : '',
-          executor: d.executor_id || '',
-          anexos: (d.evidencias || []).map(e => ({
-            apiId: e.id,
-            nome: e.nome_arquivo,
-            tipo: (e.content_type || '').startsWith('video') ? 'video' : 'image',
-            tamanho: +(e.tamanho_bytes / 1048576).toFixed(1) || 0.1
-          })),
-          avaliacao: d.avaliacao ? { nota: d.avaliacao.nota, comentario: d.avaliacao.comentario || '' } : undefined,
-          historico: historicoFront
-        };
-      }
-
-      // Busca os detalhes em lotes paralelos (evita dezenas de requisições em série)
       const reais = [];
-      const LOTE = 6;
-      for (let i = 0; i < rl.data.length; i += LOTE) {
-        if (obsoleto()) return;
-        const parte = await Promise.all(rl.data.slice(i, i + LOTE).map(montarChamado));
-        for (const c of parte) {
-          if (!c) continue;
-          reais.push(c);
-          mapa[c.id] = c.id;
-        }
+      for (const resumo of rl.data) {
+        if (!resumo || !resumo.protocolo) continue;
+        const c = montarChamadoResumo(resumo);
+        reais.push(c);
+        mapa[c.id] = c.id;
       }
 
       if (obsoleto()) return;
       saveMap(mapa);
-      const mudou = JSON.stringify(DB.s.chamados) !== JSON.stringify(reais);
-      if (mudou) {
-        DB.s.chamados = mesclarChamados(reais);
+      ultimaSyncEm = Date.now();
+      const antesJson = JSON.stringify(DB.s.chamados);
+      const mesclados = mesclarChamados(reais);
+      if (antesJson !== JSON.stringify(mesclados)) {
+        DB.s.chamados = mesclados;
         originalSave();
         anterior = snapshot();
         renderSeguro();
@@ -567,10 +696,17 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
     if (promessaInicio && usuarioInicio === userId) return promessaInicio;
     usuarioInicio = userId;
     promessaInicio = (async () => {
-      await detectarModo();
-      const mudouCatalogo = await garantirCatalogo(true);
+      // Carrega /info, catálogo (locais + categorias), usuários/executores e /chamados?limite=100 em paralelo.
+      const [, mudouCatalogo] = await Promise.all([
+        detectarModo(),
+        garantirCatalogo(true),
+        carregarChamadosDoBackend()
+      ]);
       if (mudouCatalogo) { originalSave(); renderSeguro(); }
-      await carregarChamadosDoBackend();
+      const proto = protocoloDaRota();
+      if (proto) {
+        await carregarDetalheChamado(proto);
+      }
     })().finally(() => {
       promessaInicio = null;
     });
@@ -800,7 +936,12 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
       }
       try {
         if (mudouSessao) {
-          await autenticarSessao(atual.sessao);
+          if (!atual.sessao) {
+            ultimaSyncEm = 0;
+            detalhesEmAndamento.clear();
+          } else {
+            await autenticarSessao(atual.sessao);
+          }
         }
         for (const c of pendentesNovos) {
           await sincronizarNovoChamado(c);
@@ -813,7 +954,10 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
       } finally {
         if (temEscrita) {
           escritasEmAndamento = Math.max(0, escritasEmAndamento - 1);
-          carregarChamadosDoBackend().catch(() => {});
+          const proto = protocoloDaRota();
+          carregarChamadosDoBackend().then(() => {
+            if (proto) carregarDetalheChamado(proto).catch(() => {});
+          }).catch(() => {});
         }
       }
     })();
@@ -824,11 +968,22 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
   }
   window.addEventListener('hashchange', () => {
     renderPendente = false;
-    if (DB.s.sessao && getToken()) carregarChamadosDoBackend().catch(() => {});
+    if (!DB.s.sessao || !getToken()) return;
+    const proto = protocoloDaRota();
+    if (proto) {
+      carregarDetalheChamado(proto).catch(() => {});
+      return;
+    }
+    // Evita ressincronização duplicada logo após o login (quando location.hash vai para #/painel).
+    if (!promessaInicio && (Date.now() - ultimaSyncEm) > 5000) {
+      carregarChamadosDoBackend().catch(() => {});
+    }
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && DB.s.sessao && getToken()) {
-      carregarChamadosDoBackend().catch(() => {});
+    if (!document.hidden && DB.s.sessao && getToken() && !promessaInicio && (Date.now() - ultimaSyncEm) > 5000) {
+      const proto = protocoloDaRota();
+      if (proto) carregarDetalheChamado(proto).catch(() => {});
+      else carregarChamadosDoBackend().catch(() => {});
     }
   });
   const tentarRenderPendente = () => {
@@ -841,15 +996,16 @@ BRIDGE_JS = r"""/* Ponte não-invasiva entre window.DB (frontend) e a API FastAP
   const dlgGlobal = document.getElementById('dialog');
   if (dlgGlobal) dlgGlobal.addEventListener('close', tentarRenderPendente);
   setInterval(() => {
-    if (DB.s.sessao && getToken() && !document.hidden) {
+    if (DB.s.sessao && getToken() && !document.hidden && !promessaInicio && !sincronizando) {
       carregarChamadosDoBackend().catch(() => {});
     }
-  }, 15000);
+  }, 30000);
 
   window.UnifapApi = {
     get token() { return getToken(); },
     get protocolos() { return loadMap(); },
     sincronizar: carregarChamadosDoBackend,
+    carregarDetalhe: carregarDetalheChamado,
     aguardarInicio: autenticarSessao,
     criarChamado: criarChamadoApi,
     atualizarUsuario: atualizarUsuarioApi,

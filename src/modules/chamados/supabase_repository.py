@@ -14,6 +14,7 @@ from src.modules.chamados.domain.entities import (
     Chamado,
     Comentario,
     Evidencia,
+    ExibicaoChamado,
     Prioridade,
     RegistroAuditoria,
     StatusChamado,
@@ -39,6 +40,14 @@ _PRIO_PARA_DB: dict[Prioridade, str] = {
     Prioridade.CRITICA: "critica",
 }
 _DB_PARA_PRIO: dict[str, Prioridade] = {v: k for k, v in _PRIO_PARA_DB.items()}
+
+_SELECT_LISTAGEM = (
+    "*,"
+    "ambiente:ambientes(codigo,nome,campus:campi(nome),andar:andares(bloco:blocos(nome,codigo))),"
+    "categoria:categorias(nome),"
+    "evidencias:chamado_evidencias(count)"
+)
+"""Listagem em uma só consulta (embeds PostgREST + agregado de evidências)."""
 
 _PERFIL_PARA_PAPEL_DB: dict[Perfil, str] = {
     Perfil.SOLICITANTE: "solicitante",
@@ -327,10 +336,48 @@ class SupabaseRepositorioChamado:
         return self._para_entidade(linhas[0], amb_u2c, cat_u2c, carregar_filhos=True)
 
     def listar(self, filtro: FiltroChamados) -> list[Chamado]:
-        linhas = self._client.select("chamados", {"select": "*", "order": "criado_em.desc"})
-        _, amb_u2c, _, cat_u2c = self._mapas_catalogo()
-        todos = [self._para_entidade(r, amb_u2c, cat_u2c, carregar_filhos=False) for r in linhas]
+        """Uma única consulta ao PostgREST para a listagem.
+
+        Usa os relacionamentos criados pelo Analista de Dados (`ambientes.campus_id → campi`,
+        `ambientes.andar_id → andares → blocos`) e a contagem agregada de evidências,
+        em vez de carregar o catálogo inteiro a cada chamada. Os filtros de escopo
+        (solicitante/executor/status) são aplicados no banco.
+        """
+        params: dict[str, str] = {"select": _SELECT_LISTAGEM, "order": "criado_em.desc"}
+        if filtro.solicitante_id is not None:
+            params["solicitante_id"] = f"eq.{filtro.solicitante_id}"
+        if filtro.executor_id is not None:
+            params["executor_id"] = f"eq.{filtro.executor_id}"
+        if filtro.status is not None:
+            params["status"] = f"eq.{_STATUS_PARA_DB[filtro.status]}"
+        if filtro.prioridade is not None:
+            params["prioridade"] = f"eq.{_PRIO_PARA_DB[filtro.prioridade]}"
+        linhas = self._client.select("chamados", params)
+        todos = [self._linha_listagem(r) for r in linhas]
         return [c for c in todos if _atende(c, filtro)]
+
+    def _linha_listagem(self, row: dict[str, Any]) -> Chamado:
+        amb: dict[str, Any] = row["ambiente"] if isinstance(row.get("ambiente"), dict) else {}
+        cat: dict[str, Any] = row["categoria"] if isinstance(row.get("categoria"), dict) else {}
+        campus: dict[str, Any] = amb["campus"] if isinstance(amb.get("campus"), dict) else {}
+        andar: dict[str, Any] = amb["andar"] if isinstance(amb.get("andar"), dict) else {}
+        bloco: dict[str, Any] = andar["bloco"] if isinstance(andar.get("bloco"), dict) else {}
+        evid = row.get("evidencias")
+        qtd = (
+            int(evid[0].get("count") or 0)
+            if isinstance(evid, list) and evid and isinstance(evid[0], dict)
+            else 0
+        )
+        amb_u2c = {str(row["ambiente_id"]): str(amb["codigo"]).upper()} if amb.get("codigo") else {}
+        cat_u2c = {str(row["categoria_id"]): _slug_codigo(str(cat["nome"]))} if cat.get("nome") else {}
+        chamado = self._para_entidade(row, amb_u2c, cat_u2c, carregar_filhos=False)
+        chamado.exibicao = ExibicaoChamado(
+            local_nome=str(amb["nome"]) if amb.get("nome") else None,
+            campus=str(campus["nome"]) if campus.get("nome") else None,
+            bloco=str(bloco.get("codigo") or bloco.get("nome")) if bloco else None,
+            qtd_evidencias=qtd,
+        )
+        return chamado
 
     def registrar_auditoria(self, registro: RegistroAuditoria) -> None:
         linhas = self._client.select(

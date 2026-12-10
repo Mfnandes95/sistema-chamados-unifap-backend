@@ -3,10 +3,15 @@
 import re
 import unicodedata
 from collections.abc import Sequence
+from typing import Any
 
 from src.core.exceptions import ValidacaoDominio
 from src.core.supabase_client import SupabaseClient
 from src.modules.catalogo_locais.schemas import CategoriaDTO, LocalDTO, TipoLocal
+
+
+def _como_dict(valor: Any) -> dict[str, Any]:
+    return valor if isinstance(valor, dict) else {}
 
 
 def _slug_codigo(texto: str) -> str:
@@ -41,34 +46,39 @@ class SupabaseCatalogoAdapter:
         self._client = client
 
     def _carregar_locais(self) -> tuple[dict[str, LocalDTO], dict[str, str]]:
-        campi = {
-            str(c["id"]): str(c.get("nome") or "Campus")
-            for c in self._client.select("campi", {"select": "id,nome", "ativo": "eq.true"})
-        }
-        blocos_raw = self._client.select(
-            "blocos", {"select": "id,nome,codigo,campus_id", "ativo": "eq.true"}
-        )
-        blocos = {
-            str(b["id"]): str(b.get("codigo") or b.get("nome") or "BLOCO") for b in blocos_raw
-        }
-        campus_do_bloco = {
-            str(b["id"]): campi.get(str(b.get("campus_id") or "")) for b in blocos_raw
-        }
-        andares = {
-            str(a["id"]): (str(a["bloco_id"]), int(a.get("ordem") or 0))
-            for a in self._client.select("andares", {"select": "id,bloco_id,ordem", "ativo": "eq.true"})
-        }
+        """Carrega o catálogo de ambientes ativos em uma única consulta PostgREST.
+
+        Aproveita o relacionamento direto `ambientes.campus_id -> campi` criado pelo
+        Analista de Dados (com fallback para `andares -> blocos -> campi`).
+        """
         ambientes = self._client.select(
             "ambientes",
-            {"select": "id,andar_id,codigo,nome,tipo_ambiente,ativo", "ativo": "eq.true"},
+            {
+                "select": (
+                    "id,codigo,nome,tipo_ambiente,ativo,"
+                    "campus:campi(nome,ativo),"
+                    "andar:andares(ordem,ativo,"
+                    "bloco:blocos(nome,codigo,ativo,campus:campi(nome,ativo)))"
+                ),
+                "ativo": "eq.true",
+            },
         )
         por_codigo: dict[str, LocalDTO] = {}
         uuid_por_codigo: dict[str, str] = {}
         for amb in ambientes:
-            andar_info = andares.get(str(amb["andar_id"]))
-            bloco_id = andar_info[0] if andar_info else ""
-            bloco_nome = blocos.get(bloco_id, "BLOCO")
-            andar_ordem = max(0, min(20, andar_info[1])) if andar_info else 0
+            andar = _como_dict(amb.get("andar"))
+            if andar and andar.get("ativo") is False:
+                continue
+            bloco = _como_dict(andar.get("bloco"))
+            if bloco and bloco.get("ativo") is False:
+                continue
+            campus = _como_dict(amb.get("campus")) or _como_dict(bloco.get("campus"))
+            if campus and campus.get("ativo") is False:
+                continue
+
+            bloco_nome = str(bloco.get("codigo") or bloco.get("nome") or "BLOCO")
+            andar_ordem = max(0, min(20, int(andar.get("ordem") or 0)))
+            campus_nome = str(campus["nome"]) if campus.get("nome") else None
             codigo = str(amb["codigo"]).upper()
             dto = LocalDTO(
                 id=codigo,
@@ -76,7 +86,7 @@ class SupabaseCatalogoAdapter:
                 andar=andar_ordem,
                 nome=str(amb["nome"]),
                 tipo=_mapear_tipo_local(str(amb.get("tipo_ambiente") or "")),
-                campus=campus_do_bloco.get(bloco_id),
+                campus=campus_nome,
             )
             por_codigo[codigo] = dto
             uuid_por_codigo[codigo] = str(amb["id"])
