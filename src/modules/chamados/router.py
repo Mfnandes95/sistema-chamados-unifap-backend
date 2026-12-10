@@ -9,13 +9,14 @@ from src.modules.autenticacao.dependencies import (
     UsuarioAtivo,
     UsuarioAtual,
 )
+from src.modules.catalogo_locais.schemas import LocalDTO
 from src.modules.chamados.interfaces import FiltroChamados, Pagina
 from src.modules.chamados.schemas import (
     PROTOCOLO_REGEX,
     AbrirChamadoRequest,
     AvaliacaoRequest,
+    ChamadoListaResponse,
     ChamadoResponse,
-    ChamadoResumoResponse,
     ComentarioRequest,
     ComentarioResponse,
     FiltroChamadosQuery,
@@ -64,14 +65,26 @@ def abrir(dados: AbrirChamadoRequest, ator: SolicitanteAtivo,
     return _resposta_chamado(chamado, ator, c)
 
 
-@router.get("", response_model=list[ChamadoResumoResponse])
+@router.get("", response_model=list[ChamadoListaResponse])
 def listar(ator: UsuarioAtual, c: ContainerDep,
-           q: Annotated[FiltroChamadosQuery, Query()]) -> list[ChamadoResumoResponse]:
+           q: Annotated[FiltroChamadosQuery, Query()]) -> list[ChamadoListaResponse]:
+    """Lista já pronta para a tabela/kanban do painel (sem N+1 de detalhe/histórico)."""
     filtro = FiltroChamados(status=q.status, prioridade=q.prioridade, local_id=q.local_id,
                             categoria_id=q.categoria_id)
     pagina = Pagina(limite=q.limite, deslocamento=q.deslocamento)
-    return [ChamadoResumoResponse.model_validate(x)
-            for x in c.gestor_chamados.listar_chamados(filtro, ator, pagina)]
+    chamados = c.gestor_chamados.listar_chamados(filtro, ator, pagina)
+    locais: dict[str, LocalDTO] = {}
+    if any(x.exibicao.bloco is None for x in chamados):
+        # Adaptadores sem dados de exibição (ex.: InMemory) resolvem pelo catálogo uma única vez.
+        locais = {loc.id.upper(): loc for loc in c.catalogo.listar_locais()}
+    ocultar_internos = not ator.vinculo_ativo
+    return [
+        ChamadoListaResponse.de_entidade(
+            x, ator.perfil, ocultar_internos=ocultar_internos,
+            local=locais.get(x.local_id.upper()),
+        )
+        for x in chamados
+    ]
 
 
 @router.get("/{protocolo}", response_model=ChamadoResponse)

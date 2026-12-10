@@ -57,12 +57,16 @@ def _para_usuario(
 ) -> UsuarioAutenticado:
     papeis = row.get("perfis") or ["solicitante"]
     ativo = bool(row.get("vinculo_ativo", False)) and bool(row.get("acesso_local_ativo", True))
+    setor_emb = row.get("setor") if isinstance(row.get("setor"), dict) else None
     setor_bruto = str(row["setor_id"]) if row.get("setor_id") else None
-    setor = (
-        setores_por_id.get(setor_bruto, setor_bruto)
-        if setor_bruto and setores_por_id
-        else setor_bruto
-    )
+    if setor_emb and setor_emb.get("nome"):
+        setor: str | None = str(setor_emb["nome"])
+    else:
+        setor = (
+            setores_por_id.get(setor_bruto, setor_bruto)
+            if setor_bruto and setores_por_id
+            else setor_bruto
+        )
     return UsuarioAutenticado(
         id=str(row["id"]),
         matricula=str(row["matricula_siape"]),
@@ -121,7 +125,7 @@ class SupabaseAuthAdapter:
     def autenticar(self, matricula: str, senha: str) -> UsuarioAutenticado:
         linhas = self._client.select(
             "perfis",
-            {"select": "*", "matricula_siape": f"eq.{matricula}", "limit": "1"},
+            {"select": "*,setor:setores(nome)", "matricula_siape": f"eq.{matricula}", "limit": "1"},
         )
         encontrado = linhas[0] if linhas else None
         if encontrado is None:
@@ -133,41 +137,37 @@ class SupabaseAuthAdapter:
             raise NaoAutenticado("Matrícula ou senha inválidas.")
         deve_trocar = bool(meta.get("deve_redefinir_senha", False))
         versao = int(meta.get("sessao_versao", 1))
-        setores_id, _ = self._mapas_setores()
         return _para_usuario(
             encontrado,
             deve_redefinir_senha=deve_trocar,
             sessao_versao=versao,
-            setores_por_id=setores_id,
         )
 
     def obter_por_id(self, usuario_id: str) -> UsuarioAutenticado | None:
         linhas = self._client.select(
-            "perfis", {"select": "*", "id": f"eq.{usuario_id}", "limit": "1"}
+            "perfis", {"select": "*,setor:setores(nome)", "id": f"eq.{usuario_id}", "limit": "1"}
         )
         if not linhas:
             return None
         meta = self._client.obter_app_metadata_auth(usuario_id)
-        setores_id, _ = self._mapas_setores()
         return _para_usuario(
             linhas[0],
             deve_redefinir_senha=bool(meta.get("deve_redefinir_senha", False)),
             sessao_versao=int(meta.get("sessao_versao", 1)),
-            setores_por_id=setores_id,
         )
 
     def listar_por_perfil(self, perfil: Perfil) -> Sequence[UsuarioAutenticado]:
-        linhas = self._client.select("perfis", {"select": "*"})
-        setores_id, _ = self._mapas_setores()
+        linhas = self._client.select("perfis", {"select": "*,setor:setores(nome)"})
         return tuple(
             u for row in linhas
-            if (u := _para_usuario(row, setores_por_id=setores_id)).perfil is perfil
+            if (u := _para_usuario(row)).perfil is perfil
         )
 
     def listar_usuarios(self) -> Sequence[UsuarioAutenticado]:
-        linhas = self._client.select("perfis", {"select": "*", "order": "nome.asc"})
-        setores_id, _ = self._mapas_setores()
-        return tuple(_para_usuario(row, setores_por_id=setores_id) for row in linhas)
+        linhas = self._client.select(
+            "perfis", {"select": "*,setor:setores(nome)", "order": "nome.asc"}
+        )
+        return tuple(_para_usuario(row) for row in linhas)
 
     def criar_usuario(self, dados: CriarUsuarioRequest) -> UsuarioAutenticado:
         existentes = self._client.select(

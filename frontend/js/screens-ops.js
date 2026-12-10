@@ -93,12 +93,13 @@
           <thead><tr>${th('id', 'Protocolo')}${th('cat', 'Categoria')}${th('local', 'Local')}${th('prio', 'Prioridade')}${th('espera', 'Espera')}<th>Situação</th><th class="r"><span class="sr-only">Ações</span></th></tr></thead>
           <tbody>${res.map(c => {
             const p = DB.localPartes(c.ambiente), cat = DB.cat(c.categoria) || { icon: 'help', nome: 'Geral' };
+            const nAnexos = (c.anexos && c.anexos.length) || c.qtdAnexos || 0;
             const localTd = p
               ? `${esc(p.ambiente.nome)}<span class="cellsub">${esc(p.bloco.nome)}, ${esc(p.andar.nome)}, ${esc(p.campus.codigo)}</span>`
-              : `${esc(c.ambiente || '—')}`;
+              : `${esc(c.localNome || c.ambiente || '—')}${c.bloco || c.campus ? `<span class="cellsub">${esc([c.bloco, c.campus].filter(Boolean).join(', '))}</span>` : ''}`;
             return `<tr>
               <td class="protocolo"><a href="#/operacao/${c.id}">${esc(c.id)}</a></td>
-              <td data-l="Categoria"><span class="catcell">${ic(cat.icon)}${esc(cat.nome)}</span><span class="cellsub">${c.anexos.length ? `${ic('attach_file')} ${c.anexos.length}` : ''}</span></td>
+              <td data-l="Categoria"><span class="catcell">${ic(cat.icon)}${esc(cat.nome)}</span><span class="cellsub">${nAnexos ? `${ic('attach_file')} ${nAnexos}` : ''}</span></td>
               <td data-l="Local">${localTd}</td>
               <td data-l="Prioridade">${prio(c.prioridade)}</td>
               <td data-l="Aberto">${fmt.relativo(c.criadoEm)}<span class="cellsub">${fmt.data(c.criadoEm)}</span></td>
